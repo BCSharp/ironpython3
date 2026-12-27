@@ -911,6 +911,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
             object res = lenSite.Target(lenSite, context, func);
             if (!(res is int)) {
+                if (res is System.Numerics.BigInteger) throw PythonOps.OverflowError("cannot fit 'int' into an index-sized integer");
                 throw PythonOps.ValueError("__len__ must return int");
             }
 

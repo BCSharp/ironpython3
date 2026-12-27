@@ -270,7 +270,7 @@ namespace IronPython.Runtime.Binding {
                                 new ParameterExpression[] { curIndex, getItemRes, containsRes },
                                 Utils.Loop(
                                     null,                                                     // test
-                                    Ast.Assign(curIndex, Ast.Add(curIndex, AstUtils.Constant(1))), // increment
+                                    Ast.Assign(curIndex, Ast.AddChecked(curIndex, AstUtils.Constant(1))), // increment
                                     Ast.Block(                                            // body
                             // getItemRes = param0.__getitem__(curIndex)
                                         Utils.Try(

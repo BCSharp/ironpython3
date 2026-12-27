@@ -57,7 +57,7 @@ namespace IronPython.Runtime {
             _buffer = @object.GetBuffer(_flags);
             nint memlen;
             try {
-                memlen = VerifyBuffer(_buffer, @object);
+                memlen = VerifyBuffer(_buffer, @object, out _format);
             } catch {
                 // do not leave the exporter locked until the finalizer runs
                 ((IDisposable)this).Dispose();
@@ -67,7 +67,6 @@ namespace IronPython.Runtime {
             _offset = _buffer.Offset;
             _isReadOnly = _buffer.IsReadOnly;
             _numDims = _buffer.NumOfDims;
-            _format = _buffer.Format!; // checked by VerifyBuffer
 
             _itemSize = _buffer.ItemSize;
             // for convenience _shape and _strides are never null, even if _numDims == 0 or _flags indicate no _shape or _strides
@@ -192,7 +191,7 @@ namespace IronPython.Runtime {
         /// <returns>
         /// Length of buffer memory in bytes.
         /// </returns>
-        private static nint VerifyBuffer(IPythonBuffer buffer, IBufferProtocol exporter) {
+        private static nint VerifyBuffer(IPythonBuffer buffer, IBufferProtocol exporter, out string format) {
             // doublecheck that we don't have to deal with suboffsets
             if (buffer.SubOffsets != null)
                 throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
@@ -212,8 +211,8 @@ namespace IronPython.Runtime {
             }
 
             // in flags we requested format be provided, check that the exporter complied
-            if (buffer.Format == null)
-                throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(exporter));
+            format = buffer.Format
+                ?? throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(exporter));
 
             return memlen;
         }
@@ -765,6 +764,9 @@ namespace IronPython.Runtime {
             }
             set {
                 CheckBuffer();
+                if (_isReadOnly) {
+                    throw PythonOps.TypeError("cannot modify read-only memory");
+                }
                 SetItem(GetItemOffset(index), value);
             }
         }

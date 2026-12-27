@@ -393,7 +393,7 @@ namespace IronPython.Runtime {
 
             try {
                 _current = _site.Target(_site, _context, _getItemMethod, _index);
-                _index++;
+                _index = checked(_index + 1); // memoryview can have more items
                 return true;
             } catch (IndexOutOfRangeException) {
                 _current = null;
