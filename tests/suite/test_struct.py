@@ -148,6 +148,10 @@ class StructTest(unittest.TestCase):
             mutable.append(3)
         self.assertEqual(list(it), [(1,), (2,)])
 
+        # a failure must not leave the buffer exported
+        mutable = bytearray(3)
+        self.assertRaises(struct.error, struct.iter_unpack, "h", mutable)
+        mutable.append(3)
 
     def test_sizes(self):
         # test sizes of standard struct types

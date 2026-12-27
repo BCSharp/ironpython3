@@ -688,11 +688,11 @@ namespace IronPython.Modules {
             return intPtrHandle;
         }
 
-        private static void ValidateArraySizes(int arraySize, int offset, int size) {
+        private static void ValidateArraySizes(nint arraySize, int offset, int size) {
             if (offset < 0) {
                 throw PythonOps.ValueError("offset cannot be negative");
-            } else if (arraySize < size + offset) {
-                throw PythonOps.ValueError($"Buffer size too small ({arraySize} instead of at least {offset + size} bytes)");
+            } else if (arraySize < (long)size + offset) {
+                throw PythonOps.ValueError($"Buffer size too small ({arraySize} instead of at least {(long)offset + size} bytes)");
             }
         }
 

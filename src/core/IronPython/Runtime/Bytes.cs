@@ -1299,43 +1299,34 @@ namespace IronPython.Runtime {
             return new BytesView(this, flags);
         }
 
-        private sealed class BytesView : IPythonBuffer {
-            private readonly BufferFlags _flags;
+        private sealed class BytesView : PythonBuffer {
             private readonly Bytes _exporter;
 
-            public BytesView(Bytes bytes, BufferFlags flags) {
+            public BytesView(Bytes bytes, BufferFlags flags) : base(flags) {
                 _exporter = bytes;
-                _flags = flags;
             }
 
-            public void Dispose() { }
+            public override void Dispose() { }
 
-            public object Object => _exporter;
+            public override object Object => _exporter;
 
-            public bool IsReadOnly => true;
+            public override bool IsReadOnly => true;
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _exporter._bytes;
+            public override nint MemoryLength => _exporter._bytes.Length;
 
-            public Span<byte> AsSpan()
+            public override ReadOnlySpan<byte> AsReadOnlySpan() => _exporter._bytes;
+
+            public override ReadOnlySpan<byte> AsReadOnlySpan(nint start, int length)
+                => BufferWindow.Create(_exporter._bytes.AsSpan(), start, length);
+
+            public override Span<byte> AsSpan()
                 => throw new InvalidOperationException("bytes object is not writable");
 
-            public MemoryHandle Pin() => _exporter._bytes.AsMemory().Pin();
+            public override Span<byte> AsSpan(nint start, int length) => AsSpan();
 
-            public int Offset => 0;
+            public override MemoryHandle Pin() => _exporter._bytes.AsMemory().Pin();
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-
-            public int ItemCount => _exporter._bytes.Length;
-
-            public int ItemSize => 1;
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override nint ItemCount => _exporter._bytes.Length;
         }
 
         #endregion

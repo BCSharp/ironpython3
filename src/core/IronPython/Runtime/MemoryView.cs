@@ -6,6 +6,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -26,20 +27,20 @@ namespace IronPython.Runtime {
         private IPythonBuffer? _buffer;   // null if disposed
         // TODO: rename _offset to _startOffset
         private readonly BufferFlags _flags;
-        private readonly int _offset;    // in bytes
+        private readonly nint _offset;   // in bytes
         private readonly bool _isReadOnly;
         private readonly int _numDims;
 
         private readonly string _format;
         private readonly int _itemSize;
-        private readonly IReadOnlyList<int> _shape;    // always in items
-        private readonly IReadOnlyList<int> _strides;  // always in bytes
+        private readonly IReadOnlyList<nint> _shape;    // always in items
+        private readonly IReadOnlyList<nint> _strides;  // always in bytes
 
         private int? _storedHash;
         private WeakRefTracker? _tracker;
 
         // Fields below are computed based on readonly fields above
-        private readonly int _numItems;   // product(shape); 1 for scalars
+        private readonly nint _numItems;  // product(shape); 1 for scalars
         private readonly bool _isCContig;
         private readonly bool _isFContig;
 
@@ -52,52 +53,59 @@ namespace IronPython.Runtime {
             // Hence the request is for BufferFlags.RecordsRO
             _flags = BufferFlags.RecordsRO;
             _buffer = @object.GetBuffer(_flags);
-            // doublecheck that we don't have to deal with suboffsets
-            if (_buffer.SubOffsets != null)
-                throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
+            try {
+                // doublecheck that we don't have to deal with suboffsets
+                if (_buffer.SubOffsets != null)
+                    throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
 
-            ReadOnlySpan<byte> memblock = _buffer.AsReadOnlySpan();
+                nint memlen = _buffer.MemoryLength;
 
-            if (   (_buffer.ItemCount != 0 && !VerifyStructure(memblock.Length, _buffer.ItemSize, _buffer.NumOfDims, _buffer.Shape, _buffer.Strides, _buffer.Offset))
-                || (_buffer.Shape == null && (_buffer.Offset != 0 || _buffer.NumBytes() != memblock.Length))
-               ) {
-                throw PythonOps.BufferError("memoryview: invalid buffer exported from object of type {0}", PythonOps.GetPythonTypeName(@object));
-            }
-
-            _offset = _buffer.Offset;
-            _isReadOnly = _buffer.IsReadOnly;
-            _numDims = _buffer.NumOfDims;
-
-            // in flags we requested format be provided, check that the exporter complied
-            if (_buffer.Format == null)
-                throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(@object));
-            _format = _buffer.Format;
-
-            _itemSize = _buffer.ItemSize;
-            // for convenience _shape and _strides are never null, even if _numDims == 0 or _flags indicate no _shape or _strides
-            _shape = _buffer.Shape ?? (_numDims > 0 ? new int[] { _buffer.ItemCount } : Array.Empty<int>());
-
-            if (_numDims == 0) {
-                _strides = Array.Empty<int>();
-                _isCContig = true;
-            } else if (_buffer.Strides != null) {
-                _strides = _buffer.Strides;
-                _isCContig = true;
-                for (int i = _strides.Count - 1, curStride = _itemSize; i >= 0 && _isCContig; i--) {
-                    _isCContig &= _strides[i] == curStride;
-                    curStride *= _shape[i];
+                if (   (_buffer.ItemCount != 0 && !VerifyStructure(memlen, _buffer.ItemSize, _buffer.NumOfDims, _buffer.Shape, _buffer.Strides, _buffer.Offset))
+                    || (_buffer.Shape == null && (_buffer.Offset != 0 || _buffer.NumBytes() != memlen))
+                   ) {
+                    throw PythonOps.BufferError("memoryview: invalid buffer exported from object of type {0}", PythonOps.GetPythonTypeName(@object));
                 }
-            } else {
-                _strides = GetContiguousStrides(_shape, _itemSize);
-                _isCContig = true;
+
+                _offset = _buffer.Offset;
+                _isReadOnly = _buffer.IsReadOnly;
+                _numDims = _buffer.NumOfDims;
+
+                // in flags we requested format be provided, check that the exporter complied
+                if (_buffer.Format == null)
+                    throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(@object));
+                _format = _buffer.Format;
+
+                _itemSize = _buffer.ItemSize;
+                // for convenience _shape and _strides are never null, even if _numDims == 0 or _flags indicate no _shape or _strides
+                _shape = _buffer.Shape ?? (_numDims > 0 ? new nint[] { _buffer.ItemCount } : Array.Empty<nint>());
+
+                if (_numDims == 0) {
+                    _strides = Array.Empty<nint>();
+                    _isCContig = true;
+                } else if (_buffer.Strides != null) {
+                    _strides = _buffer.Strides;
+                    _isCContig = true;
+                    nint curStride = _itemSize;
+                    for (int i = _strides.Count - 1; i >= 0 && _isCContig; i--) {
+                        _isCContig &= _strides[i] == curStride;
+                        curStride *= _shape[i];
+                    }
+                } else {
+                    _strides = GetContiguousStrides(_shape, _itemSize);
+                    _isCContig = true;
+                }
+
+                // invariants
+                _numItems = _buffer.ItemCount;
+                _isFContig = _isCContig && _numDims <= 1;  // TODO: support for ND Fortran arrays not implemented
+
+                // sanity check
+                Debug.Assert(_numItems == 0 || VerifyStructure(memlen, _itemSize, _numDims, _numDims > 0 ? _shape : null, _numDims > 0 ? _strides : null, _offset));
+            } catch {
+                // do not leave the object locked until the finalizer runs
+                ((IDisposable)this).Dispose();
+                throw;
             }
-
-            // invariants
-            _numItems = _buffer.ItemCount;
-            _isFContig = _isCContig && _numDims <= 1;  // TODO: support for ND Fortran arrays not implemented
-
-            // sanity check
-            Debug.Assert(_numItems == 0 || VerifyStructure(memblock.Length, _itemSize, _numDims, _numDims > 0 ? _shape : null, _numDims > 0 ? _strides : null, _offset));
         }
 
         public MemoryView([NotNone] MemoryView @object) {
@@ -124,7 +132,7 @@ namespace IronPython.Runtime {
             _isReadOnly = _isReadOnly || readOnly;
         }
 
-        private MemoryView(MemoryView mv, int newStart, int newStop, int newStep, int newLen) : this(mv) {
+        private MemoryView(MemoryView mv, nint newStart, nint newStep, nint newLen) : this(mv) {
             Debug.Assert(_numDims > 0);
             Debug.Assert(newLen <= _shape[0]);
 
@@ -147,7 +155,7 @@ namespace IronPython.Runtime {
             _isFContig = _isCContig && _numDims <= 1;  // TODO: support for ND Fortran arrays not implemented
         }
 
-        private MemoryView(MemoryView mv, string newFormat, int newItemSize, IReadOnlyList<int> newShape) : this(mv) {
+        private MemoryView(MemoryView mv, string newFormat, int newItemSize, IReadOnlyList<nint> newShape) : this(mv) {
             // arguments already checked for consistency
 
             // reformat
@@ -194,7 +202,7 @@ namespace IronPython.Runtime {
         /// the bounds of the allocated memory and conforms to the buffer protocol rules.
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#numpy-style-shape-and-strides"/>
-        private static bool VerifyStructure(int memlen, int itemsize, int ndim, IReadOnlyList<int>? shape, IReadOnlyList<int>? strides, int offset) {
+        private static bool VerifyStructure(nint memlen, int itemsize, int ndim, IReadOnlyList<nint>? shape, IReadOnlyList<nint>? strides, nint offset) {
             // do some basic checks on shape and stride
             if (shape != null && shape.Count != ndim)
                 return false;
@@ -218,7 +226,7 @@ namespace IronPython.Runtime {
             } else {
                 if (offset % itemsize != 0)
                     return false;
-                if (offset < 0 || offset + itemsize > memlen)
+                if (offset < 0 || offset > memlen - itemsize)
                     return false;
                 if (strides != null && strides.Any(v => v % itemsize != 0))
                     return false;
@@ -239,8 +247,16 @@ namespace IronPython.Runtime {
             if (shape == null)
                 return true;
 
+            try {
+                return VerifyExtents(memlen, itemsize, ndim, shape, strides, offset);
+            } catch (OverflowException) {
+                return false;
+            }
+        }
+
+        private static bool VerifyExtents(nint memlen, int itemsize, int ndim, IReadOnlyList<nint> shape, IReadOnlyList<nint>? strides, nint offset) {
             if (strides == null)
-                return shape.Aggregate(1, (num, size) => num * size) * itemsize <= memlen;
+                return shape.Aggregate((nint)itemsize, (num, size) => checked(num * size)) <= memlen;
             // ----------------
 
             if (shape.Contains(0))
@@ -252,20 +268,22 @@ namespace IronPython.Runtime {
             imax = sum(strides[j] * (shape[j] - 1) for j in range(ndim)
                         if strides[j] > 0)
             */
-            int imin = 0, imax = 0;
-            for (int j = 0; j < ndim; j++) {
-                if (strides[j] <= 0) {
-                    imin += strides[j] * (shape[j] - 1);
-                } else {
-                    imax += strides[j] * (shape[j] - 1);
+            checked {
+                nint imin = 0, imax = 0;
+                for (int j = 0; j < ndim; j++) {
+                    if (strides[j] <= 0) {
+                        imin += strides[j] * (shape[j] - 1);
+                    } else {
+                        imax += strides[j] * (shape[j] - 1);
+                    }
                 }
-            }
 
-            return 0 <= offset + imin && offset + imax + itemsize <= memlen;
+                return 0 <= offset + imin && offset + imax + itemsize <= memlen;
+            }
         }
 
-        private static IReadOnlyList<int> GetContiguousStrides(IReadOnlyList<int> shape, int itemSize) {
-            var strides = new int[shape.Count];
+        private static IReadOnlyList<nint> GetContiguousStrides(IReadOnlyList<nint> shape, int itemSize) {
+            var strides = new nint[shape.Count];
             if (strides.Length > 0) {
                 strides[strides.Length - 1] = itemSize;
                 for (int i = strides.Length - 1; i > 0; i--) {
@@ -275,10 +293,14 @@ namespace IronPython.Runtime {
             return strides;
         }
 
-        public int __len__() {
+        public object __len__() {
             CheckBuffer();
-            return _shape.Count > 0 ? _shape[0] : 1;
+            return PythonOps.ToPython(Length);
         }
+
+        private nint Length => _shape.Count > 0 ? _shape[0] : 1;
+
+        private nint NumBytes => _numItems * _itemSize;
 
         public object obj {
             get {
@@ -342,10 +364,10 @@ namespace IronPython.Runtime {
             }
         }
 
-        public int nbytes {
+        public object nbytes {
             get {
                 CheckBuffer();
-                return _itemSize * _numItems;
+                return PythonOps.ToPython(NumBytes);
             }
         }
 
@@ -359,15 +381,23 @@ namespace IronPython.Runtime {
         public PythonTuple shape {
             get {
                 CheckBuffer();
-                return PythonTuple.Make(_shape);
+                return ToPythonTuple(_shape);
             }
         }
 
         public PythonTuple strides {
             get {
                 CheckBuffer();
-                return PythonTuple.Make(_strides);
+                return ToPythonTuple(_strides);
             }
+        }
+
+        private static PythonTuple ToPythonTuple(IReadOnlyList<nint> values) {
+            var items = new object[values.Count];
+            for (int i = 0; i < items.Length; i++) {
+                items[i] = PythonOps.ToPython(values[i]);
+            }
+            return PythonTuple.MakeTuple(items);
         }
 
         public PythonTuple suboffsets {
@@ -383,10 +413,10 @@ namespace IronPython.Runtime {
             CheckBuffer();
 
             if (_isCContig) {
-                return Bytes.ToHex(_buffer.AsReadOnlySpan().Slice(_offset, _numItems * _itemSize));
+                return Bytes.ToHex(_buffer.AsReadOnlySpan(_offset, checked((int)NumBytes)));
             }
             else {
-                var builder = new System.Text.StringBuilder(_numItems * _itemSize * 2);
+                var builder = new System.Text.StringBuilder(checked((int)NumBytes * 2));
                 foreach (byte b in this.EnumerateBytes()) {
                     builder.Append(ToAscii(b >> 4));
                     builder.Append(ToAscii(b & 0xf));
@@ -406,37 +436,25 @@ namespace IronPython.Runtime {
                 return Bytes.Empty;
             }
 
-            var buf = _buffer.AsReadOnlySpan();
-
-            if (_isCContig) {
-                return Bytes.Make(buf.Slice(_offset, _numItems * _itemSize).ToArray());
-            }
-
-            byte[] bytes = new byte[_numItems * _itemSize];
-            int i = 0;
-            foreach (byte b in this.EnumerateBytes()) {
-                bytes[i++] = b;
-            }
-            return Bytes.Make(bytes);
-
+            return Bytes.Make(this.ToArray());
         }
 
         public object tolist() {
             CheckBuffer();
             TypecodeOps.DecomposeTypecode(_format, out char byteorder, out char typecode);
 
-            return subdimensionToList(_buffer.AsReadOnlySpan(), _offset, dim: 0);
+            BufferEnumerator items = this.EnumerateItemData();
+            return subdimensionToList(ref items, dim: 0);
 
-            object subdimensionToList(ReadOnlySpan<byte> source, int ofs, int dim) {
+            object subdimensionToList(ref BufferEnumerator items, int dim) {
                 if (dim >= _shape.Count) {
                     // extract individual element (scalar)
-                    return PackBytes(typecode, source.Slice(ofs));
+                    return PackBytes(typecode, items.MoveNext() ? items.Current : default);
                 }
 
-                object[] elements = new object[_shape[dim]];
-                for (int i = 0; i < _shape[dim]; i++) {
-                    elements[i] = subdimensionToList(source, ofs, dim + 1);
-                    ofs += _strides[dim];
+                object[] elements = new object[checked((int)_shape[dim])];
+                for (int i = 0; i < elements.Length; i++) {
+                    elements[i] = subdimensionToList(ref items, dim + 1);
                 }
                 return PythonList.FromArrayNoCopy(elements);
             }
@@ -490,25 +508,27 @@ namespace IronPython.Runtime {
             }
 
             int newItemsize = TypecodeOps.GetTypecodeWidth(typecode);
-            if ((_numItems * _itemSize) % newItemsize != 0) {
+            if (NumBytes % newItemsize != 0) {
                 throw PythonOps.TypeError("memoryview: length is not a multiple of itemsize");
             }
 
-            int newLength = _numItems * _itemSize / newItemsize;
-            int[] newShape;
+            nint newLength = NumBytes / newItemsize;
+            nint[] newShape;
             if (shapeAsTuple != null) {
-                newShape = new int[shapeAsTuple.Count];
-                int lengthGivenShape = 1;
-                for (int i = 0; i < shapeAsTuple.Count; i++) {
-                    newShape[i] = Converter.ConvertToInt32(shapeAsTuple[i]);
-                    lengthGivenShape *= newShape[i];
+                newShape = new nint[shapeAsTuple.Count];
+                nint lengthGivenShape = 1;
+                checked {
+                    for (int i = 0; i < shapeAsTuple.Count; i++) {
+                        newShape[i] = (nint)Converter.ConvertToInt64(shapeAsTuple[i]);
+                        lengthGivenShape *= newShape[i];
+                    }
                 }
 
                 if (lengthGivenShape != newLength) {
                     throw PythonOps.TypeError("memoryview: product(shape) * itemsize != buffer size");
                 }
             } else {
-                newShape = new int[] { newLength };
+                newShape = new nint[] { newLength };
             }
 
             return new MemoryView(this, format, newItemsize, newShape);
@@ -538,14 +558,14 @@ namespace IronPython.Runtime {
             }
         }
 
-        private object GetItem(int offset) {
+        private object GetItem(nint offset) {
             TypecodeOps.DecomposeTypecode(_format, out char byteorder, out char typecode);
-            object result = PackBytes(typecode, _buffer!.AsReadOnlySpan().Slice(offset, _itemSize));
+            object result = PackBytes(typecode, _buffer!.AsReadOnlySpan(offset, _itemSize));
 
             return PythonOps.ConvertToPythonPrimitive(result);
         }
 
-        private void SetItem(int offset, object? value) {
+        private void SetItem(nint offset, object? value) {
             if (value == null) {
                 throw PythonOps.TypeError("memoryview: invalid type for format '{0}'", _format);
             }
@@ -627,18 +647,18 @@ namespace IronPython.Runtime {
                     break; // This could be a variety of types, let the UnpackBytes decide
             }
 
-            UnpackBytes(typecode, value, _buffer!.AsSpan().Slice(offset, _itemSize));
+            UnpackBytes(typecode, value, _buffer!.AsSpan(offset, _itemSize));
         }
 
         // TODO: support indexable, BigInteger etc.
-        public object? this[int index] {
+        public object? this[long index] {
             get {
                 CheckBuffer();
                 if (_numDims == 0) {
                     throw PythonOps.TypeError("invalid indexing of 0-dim memory");
                 }
 
-                index = PythonOps.FixIndex(index, __len__());
+                index = FixIndex(index, Length);
                 if (_numDims > 1) {
                     throw PythonOps.NotImplementedError("multi-dimensional sub-views are not implemented");
                 }
@@ -654,7 +674,7 @@ namespace IronPython.Runtime {
                     throw PythonOps.TypeError("invalid indexing of 0-dim memory");
                 }
 
-                index = PythonOps.FixIndex(index, __len__());
+                index = FixIndex(index, Length);
                 if (_numDims > 1) {
                     throw PythonOps.NotImplementedError("multi-dimensional sub-views are not implemented");
                 }
@@ -663,7 +683,7 @@ namespace IronPython.Runtime {
             }
         }
 
-        public void __delitem__(int index) {
+        public void __delitem__(long index) {
             CheckBuffer();
             if (_isReadOnly) {
                 throw PythonOps.TypeError("cannot modify read-only memory");
@@ -686,10 +706,9 @@ namespace IronPython.Runtime {
                     throw PythonOps.TypeError("invalid indexing of 0-dim memory");
                 }
 
-                int start, stop, step, count;
-                FixSlice(slice, __len__(), out start, out stop, out step, out count);
+                FixSlice(slice, Length, out long start, out long step, out long count);
 
-                return new MemoryView(this, start, stop, step, count);
+                return new MemoryView(this, (nint)start, (nint)step, (nint)count);
             }
             set {
                 CheckBuffer();
@@ -703,8 +722,7 @@ namespace IronPython.Runtime {
                     throw PythonOps.NotImplementedError("memoryview assignments are restricted to ndim = 1");
                 }
 
-                int start, stop, step, sliceCnt;
-                FixSlice(slice, __len__(), out start, out stop, out step, out sliceCnt);
+                FixSlice(slice, Length, out long start, out long step, out long sliceCnt);
 
                 int newLen = PythonOps.Length(value);
                 if (sliceCnt != newLen) {
@@ -712,27 +730,41 @@ namespace IronPython.Runtime {
                 }
 
                 // TODO: treat value as bytes-like object, not enumerable
-                slice = new Slice(start, stop, step);
-                slice.DoSliceAssign(SliceAssign, __len__(), value);
+                IList? list = step == 1 ? value as IList : null;
+                if (list is null) {
+                    // get all items first, in case they are taken from the memory being modified
+                    list = new List<object?>(newLen);
+                    IEnumerator enumerator = PythonOps.GetEnumerator(value);
+                    while (enumerator.MoveNext()) list.Add(enumerator.Current);
+                }
+                if (list.Count != newLen) {
+                    throw PythonOps.ValueError("cannot resize memory view");
+                }
+                for (int i = 0; i < newLen; i++) {
+                    SetItem(GetItemOffset(start + i * step), list[i]);
+                }
             }
         }
 
-        private void SliceAssign(int index, object? value) {
-            SetItem(GetItemOffset(index), value);
+        private static long FixIndex(long index, long len) {
+            long fixedIndex = index < 0 ? index + len : index;
+            if (fixedIndex < 0 || fixedIndex >= len) {
+                throw PythonOps.IndexError("index out of range: {0}", index);
+            }
+            return fixedIndex;
         }
 
-        /// <summary>
-        /// MemoryView slicing is somewhat different and more restricted than
-        /// standard slicing.
-        /// </summary>
-        private static void FixSlice(Slice slice, int len, out int start, out int stop, out int step, out int count) {
-            slice.GetIndicesAndCount(len, out start, out stop, out step, out count);
+        private static void FixSlice(Slice slice, long len, out long start, out long step, out long count) {
+            PythonOps.FixSlice(len, GetIndex(slice.start), GetIndex(slice.stop), GetIndex(slice.step), out start, out _, out step, out count);
 
-            if (stop < start && step >= 0) {
-                // wrapped iteration is interpreted as empty slice
-                stop = start;
-            } else if (stop > start && step < 0) {
-                stop = start;
+            static long? GetIndex(object? value) {
+                if (value is null) return null;
+                if (value is int i) return i;
+                if (!PythonOps.TryToIndex(value, out BigInteger index)) {
+                    throw PythonOps.TypeError("slice indices must be integers or None or have an __index__ method");
+                }
+                // values that are out of range select the same items as the extreme ones
+                return index > long.MaxValue ? long.MaxValue : index < long.MinValue ? long.MinValue : (long)index;
             }
         }
 
@@ -747,13 +779,22 @@ namespace IronPython.Runtime {
             }
         }
 
+        // An expression such as mv[1, 2] is bound to an indexer with several parameters instead of making a tuple.
+        public object? this[object? index1, object? index2, [NotNone] params object?[] more] {
+            get => this[MakeIndexTuple(index1, index2, more)];
+            set => this[MakeIndexTuple(index1, index2, more)] = value;
+        }
+
+        private static PythonTuple MakeIndexTuple(object? index1, object? index2, object?[] more)
+            => PythonTuple.MakeTuple([index1, index2, ..more]);
+
         /// <summary>
         /// Gets the offset of the item byte data
         /// from the beginning of buffer memory span,
         /// where the given tuple is the multidimensional index.
         /// </summary>
-        private int GetItemOffset(PythonTuple tuple) {
-            int flatIndex = _offset;
+        private nint GetItemOffset(PythonTuple tuple) {
+            nint flatIndex = _offset;
             int tupleLength = tuple.Count;
             int firstOutOfRangeIndex = -1;
 
@@ -782,7 +823,7 @@ namespace IronPython.Runtime {
 
             for (int i = 0; i < tupleLength; i++) {
                 object? indexObject = tuple[i];
-                if (Converter.TryConvertToInt32(indexObject, out int indexValue)) {
+                if (Converter.TryConvertToInt64(indexObject, out long indexValue)) {
                     allSlices = false;
                     // If we have a "bad" tuple, we no longer care
                     // about the resulting flat index, but still need
@@ -792,17 +833,18 @@ namespace IronPython.Runtime {
                         continue;
                     }
 
-                    int dimensionWidth = _shape[i];
+                    long dimensionWidth = _shape[i];
 
                     // If we have an out of range exception, that will only
                     // be thrown if the tuple length is correct, so we have to
                     // defer throwing to later
-                    if (!PythonOps.TryFixIndex(indexValue, dimensionWidth, out indexValue)) {
+                    if (indexValue < 0) indexValue += dimensionWidth;
+                    if (indexValue < 0 || indexValue >= dimensionWidth) {
                         firstOutOfRangeIndex = i;
                         continue;
                     }
 
-                    flatIndex += indexValue * _strides[i];
+                    flatIndex += (nint)indexValue * _strides[i];
                 } else if (indexObject is Slice) {
                     allInts = false;
                 } else {
@@ -833,9 +875,9 @@ namespace IronPython.Runtime {
             return flatIndex;
         }
 
-        private int GetItemOffset(int index) {
+        private nint GetItemOffset(long index) {
             Debug.Assert(_numDims == 1);
-            return _offset + index * _strides[0];
+            return _offset + (nint)index * _strides[0];
         }
 
         public int __hash__(CodeContext context) {
@@ -878,26 +920,14 @@ namespace IronPython.Runtime {
             if (_format == value._format && !TypecodeOps.IsFloatCode(ourTypecode)) {
                 if (ReferenceEquals(this, value)) return true;
 
-                if (_isCContig && value._isCContig) {
-                    // compare blobs
-                    return ((IPythonBuffer)this).AsReadOnlySpan().SequenceEqual(((IPythonBuffer)value).AsReadOnlySpan());
-                }
-
-                // compare byte by byte
-                using var ourBytes = this.EnumerateBytes();
-                using var theirBytes = value.EnumerateBytes();
-                while (ourBytes.MoveNext() && theirBytes.MoveNext()) {
-                    if (ourBytes.Current != theirBytes.Current) return false;
-                }
-
-                return true;
+                return HasSameData(this, value);
             }
 
             // compare item by item
             TypecodeOps.DecomposeTypecode(value._format, out char theirByteorder, out char theirTypecode);
 
-            using var us = this.EnumerateItemData();
-            using var them = value.EnumerateItemData();
+            var us = this.EnumerateItemData();
+            var them = value.EnumerateItemData();
             while (us.MoveNext() && them.MoveNext()) {
                 _ = TypecodeOps.TryGetFromBytes(ourTypecode, us.Current, out object? x);
                 _ = TypecodeOps.TryGetFromBytes(theirTypecode, them.Current, out object? y);
@@ -908,7 +938,33 @@ namespace IronPython.Runtime {
             return true;
         }
 
-        public bool __eq__(CodeContext/*!*/ context, [NotNone] IBufferProtocol value) => __eq__(context, new MemoryView(value));
+        private static bool HasSameData(IPythonBuffer x, IPythonBuffer y) {
+            if (x.IsCContiguous() && y.IsCContiguous() && x.MemoryLength <= int.MaxValue && y.MemoryLength <= int.MaxValue) {
+                // compare blobs
+                return x.AsReadOnlySpan().SequenceEqual(y.AsReadOnlySpan());
+            }
+
+            BufferChunkEnumerator xChunks = x.EnumerateChunks().GetEnumerator();
+            BufferChunkEnumerator yChunks = y.EnumerateChunks().GetEnumerator();
+            ReadOnlySpan<byte> xData = default;
+            ReadOnlySpan<byte> yData = default;
+            while (true) {
+                if (xData.IsEmpty && xChunks.MoveNext()) xData = xChunks.Current;
+                if (yData.IsEmpty && yChunks.MoveNext()) yData = yChunks.Current;
+
+                int length = Math.Min(xData.Length, yData.Length);
+                if (length == 0) return xData.Length == yData.Length;
+
+                if (!xData.Slice(0, length).SequenceEqual(yData.Slice(0, length))) return false;
+                xData = xData.Slice(length);
+                yData = yData.Slice(length);
+            }
+        }
+
+        public bool __eq__(CodeContext/*!*/ context, [NotNone] IBufferProtocol value) {
+            using var mv = new MemoryView(value);
+            return __eq__(context, mv);
+        }
 
         [return: MaybeNotImplemented]
         public NotImplementedType __eq__(CodeContext/*!*/ context, object? value) => NotImplementedType.Value;
@@ -1012,14 +1068,27 @@ namespace IronPython.Runtime {
 
         bool IPythonBuffer.IsReadOnly => _isReadOnly;
 
+        nint IPythonBuffer.MemoryLength
+            => _isCContig ? NumBytes : _buffer?.MemoryLength ?? throw new ObjectDisposedException(nameof(MemoryView));
+
         ReadOnlySpan<byte> IPythonBuffer.AsReadOnlySpan() {
             if (_buffer == null) throw new ObjectDisposedException(nameof(MemoryView));
 
             if (_isCContig) {
-                return _buffer.AsReadOnlySpan().Slice(_offset, _numItems * _itemSize);
+                return _buffer.AsReadOnlySpan(_offset, checked((int)NumBytes));
             } else {
                 return _buffer.AsReadOnlySpan();
             }
+        }
+
+        ReadOnlySpan<byte> IPythonBuffer.AsReadOnlySpan(nint start, int length) {
+            if (_buffer == null) throw new ObjectDisposedException(nameof(MemoryView));
+
+            if (_isCContig) {
+                BufferWindow.CheckRange(NumBytes, start, length);
+                start += _offset;
+            }
+            return _buffer.AsReadOnlySpan(start, length);
         }
 
         Span<byte> IPythonBuffer.AsSpan() {
@@ -1027,19 +1096,50 @@ namespace IronPython.Runtime {
             if (_isReadOnly) throw new InvalidOperationException("memoryview: object is not writable");
 
             if (_isCContig) {
-                return _buffer.AsSpan().Slice(_offset, _numItems * _itemSize);
+                return _buffer.AsSpan(_offset, checked((int)NumBytes));
             } else {
                 return _buffer.AsSpan();
             }
         }
 
-        MemoryHandle IPythonBuffer.Pin()
-            => _buffer?.Pin() ?? throw new ObjectDisposedException(nameof(MemoryView));
+        Span<byte> IPythonBuffer.AsSpan(nint start, int length) {
+            if (_buffer == null) throw new ObjectDisposedException(nameof(MemoryView));
+            if (_isReadOnly) throw new InvalidOperationException("memoryview: object is not writable");
 
-        int IPythonBuffer.Offset
+            if (_isCContig) {
+                BufferWindow.CheckRange(NumBytes, start, length);
+                start += _offset;
+            }
+            return _buffer.AsSpan(start, length);
+        }
+
+        unsafe MemoryHandle IPythonBuffer.Pin() {
+            if (_buffer == null) throw new ObjectDisposedException(nameof(MemoryView));
+
+            MemoryHandle handle = _buffer.Pin();
+            if (!_isCContig || _offset == 0) return handle;
+
+            // the memory exposed by this buffer does not start where the memory of the underlying buffer does
+            return new MemoryHandle((byte*)handle.Pointer + _offset, pinnable: new InnerHandle(handle));
+        }
+
+        /// <summary>
+        /// Releases a handle when the handle derived from it is released.
+        /// </summary>
+        private sealed class InnerHandle : IPinnable {
+            private MemoryHandle _handle;
+
+            public InnerHandle(MemoryHandle handle) => _handle = handle;
+
+            public MemoryHandle Pin(int elementIndex) => throw new NotSupportedException();
+
+            public void Unpin() => _handle.Dispose();
+        }
+
+        nint IPythonBuffer.Offset
             => _isCContig ? 0 : _offset;
 
-        int IPythonBuffer.ItemCount
+        nint IPythonBuffer.ItemCount
             => _numItems;
 
         string? IPythonBuffer.Format
@@ -1051,13 +1151,13 @@ namespace IronPython.Runtime {
         int IPythonBuffer.NumOfDims
             => _numDims;
 
-        IReadOnlyList<int>? IPythonBuffer.Shape
+        IReadOnlyList<nint>? IPythonBuffer.Shape
             => _numDims > 0 && _flags.HasFlag(BufferFlags.ND) ? _shape : null;
 
-        IReadOnlyList<int>? IPythonBuffer.Strides
+        IReadOnlyList<nint>? IPythonBuffer.Strides
             => !_isCContig ? _strides : null;
 
-        IReadOnlyList<int>? IPythonBuffer.SubOffsets
+        IReadOnlyList<nint>? IPythonBuffer.SubOffsets
             => null; // TODO: suboffsets not supported yet
 
         #endregion

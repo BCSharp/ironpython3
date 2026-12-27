@@ -105,6 +105,13 @@ class CTypesTest(IronPythonTestCase):
         self.assertEqual(c[:], b[1:])
         self.assertRaisesMessage(TypeError, self.readonly_error_msg, (c_char * 15).from_buffer, b, sizeof(c_char))
 
+    def test_from_memoryview_slice(self):
+        ba = bytearray(range(16))
+        c = (c_ubyte * 4).from_buffer(memoryview(ba)[4:12], 2)
+        self.assertEqual(c[:], [6, 7, 8, 9])
+        c[0] = 42
+        self.assertEqual(ba[6], 42)
+
     def test_funcptr_field_keepalive(self):
         PROC = CFUNCTYPE(c_int, c_int)
         class S(Structure):

@@ -538,7 +538,7 @@ namespace IronPython.Modules {
                 using var buffer = bufferProtocol.GetBuffer();
 
                 EnsureWritable();
-                return _streams.Write(buffer);
+                return (long)_streams.Write(buffer);
             }
 
             #endregion

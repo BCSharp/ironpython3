@@ -40,6 +40,14 @@ class SliceTests(unittest.TestCase):
         m[::2][1:3] = bytes([11, 22])
         self.assertEqual(bytearray([0, 1, 11, 3, 22, 5, 6, 7]), b)
 
+    def testUpdateReversed(self):
+        b = bytearray(range(4))
+        m = memoryview(b)
+        m[::-1] = bytes([11, 22, 33, 44])
+        self.assertEqual(bytearray([44, 33, 22, 11]), b)
+        m[2:0:-1] = bytes([55, 66])
+        self.assertEqual(bytearray([44, 66, 55, 11]), b)
+
 class TestGH1387(unittest.TestCase):
     # from https://github.com/IronLanguages/main/issues/1387
     data = bytearray(range(10))
@@ -678,6 +686,51 @@ class CastTests(unittest.TestCase):
 
         self.assertEqual(mv.tolist(), [[[[0, 1], [2, 3]], [[4, 5], [6, 7]]], [[[8, 9], [10, 11]], [[12, 13], [14, 15]]]])
         self.assertEqual(mv.tobytes(), b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f')
+
+    def test_cast_reshape_index(self):
+        mv = memoryview(bytearray(range(16))).cast('b', (2,2,4))
+
+        # not the same as an index in parentheses, which the parser makes a tuple
+        self.assertEqual(mv[1, 0, 2], 10)
+        self.assertEqual(mv[1, -1, -1], 15)
+        mv[0, 1, 2] = 42
+        self.assertEqual(mv[0, 1, 2], 42)
+        self.assertEqual(mv.tobytes()[6], 42)
+
+        self.assertRaises(IndexError, lambda: mv[1, 2, 0])
+        self.assertRaises(TypeError, lambda: mv[1, 0, 2, 0])
+        self.assertRaises(TypeError, lambda: mv[1, 0, None])
+        self.assertRaises(NotImplementedError, lambda: mv[1, 0])
+
+    def test_noncontiguous(self):
+        # rows, columns, and items skipped in all combinations
+        data = bytes(range(48))
+        for fmt, size in (('B', 1), ('H', 2), ('I', 4)):
+            mv = memoryview(data).cast(fmt, (4, 3, 48 // size // 12))
+            for start, step in ((None, 1), (None, 2), (1, 2), (None, -1), (3, -2), (4, 1)):
+                rows = mv[start::step]
+                expected = [data[i:i + 12] for i in range(0, 48, 12)][start::step]
+                self.assertEqual(rows.tobytes(), b''.join(expected))
+                self.assertEqual(rows.nbytes, len(expected) * 12)
+                self.assertEqual(rows.tolist(), [memoryview(row).cast(fmt, mv.shape[1:]).tolist() for row in expected])
+                self.assertTrue(rows == mv[start::step])
+            self.assertTrue(mv[::2] == mv[::2])
+            self.assertFalse(mv[::2] == mv[1::2])
+            self.assertFalse(mv[::-1] == mv)
+
+        mv = memoryview(data)
+        for step in (1, 2, 3, 5, 47, 48, -1, -2, -5):
+            self.assertEqual(mv[::step].tobytes(), data[::step])
+            self.assertEqual(mv[::step].hex(), data[::step].hex())
+            self.assertEqual(mv[::step].tolist(), list(data[::step]))
+            self.assertTrue(mv[::step] == memoryview(data[::step]))
+            self.assertTrue(memoryview(data[::step]) == mv[::step])
+            self.assertEqual(memoryview(data[1::step]) == mv[::step], False)
+
+    def test_comparison_does_not_lock(self):
+        ba = bytearray(b"abc")
+        self.assertTrue(memoryview(b"abc") == ba)
+        ba.append(1)
 
     def test_cast_reshape_then_slice(self):
         a = array.array('b', range(16))

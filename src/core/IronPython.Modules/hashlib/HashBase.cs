@@ -5,6 +5,7 @@
 #nullable enable
 
 using System;
+using System.Buffers;
 
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
@@ -74,13 +75,26 @@ namespace IronPython.Modules {
         internal static void Update(IDigest digest, IBufferProtocol data) {
             using var buffer = data.GetBuffer();
 #if NET
-            if (buffer.IsCContiguous()) {
-                digest.BlockUpdate(buffer.AsReadOnlySpan());
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                digest.BlockUpdate(chunk);
+            }
+#else
+            byte[]? bytes = buffer.AsUnsafeArray();
+            if (bytes is not null) {
+                digest.BlockUpdate(bytes, 0, bytes.Length);
                 return;
             }
+
+            bytes = ArrayPool<byte>.Shared.Rent(PythonBufferExtensions.CopyChunkLength);
+            try {
+                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks(PythonBufferExtensions.CopyChunkLength)) {
+                    chunk.CopyTo(bytes);
+                    digest.BlockUpdate(bytes, 0, chunk.Length);
+                }
+            } finally {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
 #endif
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.ToArray();
-            digest.BlockUpdate(bytes, 0, bytes.Length);
         }
 
         internal static Exception CannotPickleError(string name) => PythonOps.TypeError($"can't pickle {name} objects");

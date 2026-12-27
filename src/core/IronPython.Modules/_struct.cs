@@ -237,35 +237,30 @@ namespace IronPython.Modules {
             }
 
             [Documentation("Stores the deserialized data into the provided array")]
-            public void pack_into(CodeContext/*!*/ context, [NotNone] ByteArray/*!*/ buffer, int offset, [NotNone] params object[] args) {
+            public void pack_into(CodeContext/*!*/ context, [NotNone] ByteArray/*!*/ buffer, long offset, [NotNone] params object[] args) {
                 var existing = buffer.UnsafeByteList;
 
-                offset = NormalizeOffset(context, offset, buffer.Count);
-                if (offset + size > existing.Count) {
+                int start = (int)NormalizeOffset(context, offset, buffer.Count);
+                if (start + size > existing.Count) {
                     throw Error(context, $"pack_into requires a buffer of at least {size} bytes");
                 }
 
                 var data = pack(context, args).UnsafeByteArray;
 
                 for (int i = 0; i < data.Length; i++) {
-                    existing[i + offset] = data[i];
+                    existing[i + start] = data[i];
                 }
             }
 
-            public void pack_into(CodeContext/*!*/ context, [NotNone] IBufferProtocol/*!*/ buffer, int offset, [NotNone] params object[] args) {
+            public void pack_into(CodeContext/*!*/ context, [NotNone] IBufferProtocol/*!*/ buffer, long offset, [NotNone] params object[] args) {
                 using var existing = buffer.GetBufferNoThrow(BufferFlags.Writable)
                     ?? throw PythonOps.TypeError("argument must be read-write bytes-like object, not {0}", PythonOps.GetPythonTypeName(buffer));
 
-                var span = existing.AsSpan();
-
-                offset = NormalizeOffset(context, offset, span.Length);
-                if (offset + size > span.Length) {
-                    throw Error(context, $"pack_into requires a buffer of at least {size} bytes");
-                }
+                nint start = NormalizeOffset(context, offset, existing.MemoryLength);
 
                 var data = pack(context, args).UnsafeByteArray;
 
-                data.CopyTo(span.Slice(offset));
+                data.CopyTo(existing.AsSpan(start, size));
             }
 
             [Documentation("deserializes the string using the structs specified format")]
@@ -429,28 +424,27 @@ namespace IronPython.Modules {
             }
 
             [Documentation("reads the current format from the specified array")]
-            public PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, [BytesLike][NotNone] IList<byte>/*!*/ buffer, int offset = 0) {
-                offset = NormalizeOffset(context, offset, buffer.Count);
-                return unpack(context, buffer.Substring(offset, size));
+            public PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, [BytesLike][NotNone] IList<byte>/*!*/ buffer, long offset = 0) {
+                int start = (int)NormalizeOffset(context, offset, buffer.Count);
+                return unpack(context, buffer.Substring(start, size));
             }
 
             [Documentation("reads the current format from the specified array")]
-            public PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, [NotNone] IBufferProtocol/*!*/ buffer, int offset = 0) {
+            public PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, [NotNone] IBufferProtocol/*!*/ buffer, long offset = 0) {
                 using var buf = buffer.GetBuffer(BufferFlags.Simple);
-                var span = buf.AsReadOnlySpan();
-                offset = NormalizeOffset(context, offset, span.Length);
-                return unpack(context, span.Slice(offset, size).ToArray());
+                nint start = NormalizeOffset(context, offset, buf.MemoryLength);
+                return unpack(context, buf.AsReadOnlySpan(start, size).ToArray());
             }
 
-            private int NormalizeOffset(CodeContext context, int offset, int length) {
+            private nint NormalizeOffset(CodeContext context, long offset, nint length) {
                 if (offset < 0) {
                     offset += length;
                 }
-                int bytesAvail = length - offset;
+                long bytesAvail = length - offset;
                 if (offset < 0 || bytesAvail < size) {
                     throw Error(context, $"unpack_from requires a buffer of at least {size} bytes");
                 }
-                return offset;
+                return (nint)offset;
             }
 
             [Documentation("iteratively unpack the current format from the specified array.")]
@@ -718,7 +712,7 @@ namespace IronPython.Modules {
         [PythonType("unpack_iterator"), Documentation("Represents an iterator returned by _struct.iter_unpack()")]
         public sealed class PythonUnpackIterator : IEnumerator<object>, IEnumerable<object> {
             private object? _iter_current;
-            private int _next_offset;
+            private nint _next_offset;
 
             private readonly CodeContext _context;
             private readonly IList<byte>? _buffer;
@@ -744,10 +738,15 @@ namespace IronPython.Modules {
 
                 _iter_current = null;
                 _next_offset = 0;
-                ValidateBufferLength();
+                try {
+                    ValidateBufferLength();
+                } catch {
+                    buffer.Dispose();
+                    throw;
+                }
             }
 
-            private int BufferLength => _pythonBuffer?.NumBytes() ?? _buffer!.Count;
+            private nint BufferLength => _pythonBuffer?.MemoryLength ?? _buffer!.Count;
 
             private void ValidateBufferLength() {
                 if (_owner.size == 0) {
@@ -781,7 +780,7 @@ namespace IronPython.Modules {
                 if (_pythonBuffer is null) {
                     _iter_current = _owner.unpack_from(_context, _buffer, _next_offset);
                 } else {
-                    _iter_current = _owner.unpack(_context, _pythonBuffer.AsReadOnlySpan().Slice(_next_offset, _owner.size).ToArray());
+                    _iter_current = _owner.unpack(_context, _pythonBuffer.AsReadOnlySpan(_next_offset, _owner.size).ToArray());
                 }
                 _next_offset += _owner.size;
                 return true;
@@ -796,8 +795,8 @@ namespace IronPython.Modules {
 
             #endregion
 
-            public int __length_hint__()
-                => (BufferLength - _next_offset) / _owner.size;
+            public object __length_hint__()
+                => PythonOps.ToPython((BufferLength - _next_offset) / _owner.size);
         }
 
 #nullable restore
@@ -946,11 +945,11 @@ namespace IronPython.Modules {
         }
 
         [Documentation("Pack the values v1, v2, ... according to fmt.\nWrite the packed bytes into the writable buffer buf starting at offset.")]
-        public static void pack_into(CodeContext/*!*/ context, object fmt, [NotNone] ByteArray/*!*/ buffer, int offset, [NotNone] params object[] args) {
+        public static void pack_into(CodeContext/*!*/ context, object fmt, [NotNone] ByteArray/*!*/ buffer, long offset, [NotNone] params object[] args) {
             GetStructFromCache(context, fmt).pack_into(context, buffer, offset, args);
         }
 
-        public static void pack_into(CodeContext/*!*/ context, object fmt, [NotNone] IBufferProtocol/*!*/ buffer, int offset, [NotNone] params object[] args) {
+        public static void pack_into(CodeContext/*!*/ context, object fmt, [NotNone] IBufferProtocol/*!*/ buffer, long offset, [NotNone] params object[] args) {
             GetStructFromCache(context, fmt).pack_into(context, buffer, offset, args);
         }
 
@@ -960,12 +959,12 @@ namespace IronPython.Modules {
         }
 
         [Documentation("Unpack the buffer, containing packed C structure data, according to\nfmt, starting at offset. Requires len(buffer[offset:]) >= calcsize(fmt).")]
-        public static PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, object fmt, [BytesLike][NotNone] IList<byte>/*!*/ buffer, int offset = 0) {
+        public static PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, object fmt, [BytesLike][NotNone] IList<byte>/*!*/ buffer, long offset = 0) {
             return GetStructFromCache(context, fmt).unpack_from(context, buffer, offset);
         }
 
         [Documentation("Unpack the buffer, containing packed C structure data, according to\nfmt, starting at offset. Requires len(buffer[offset:]) >= calcsize(fmt).")]
-        public static PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, object fmt, [NotNone] IBufferProtocol/*!*/ buffer, int offset = 0) {
+        public static PythonTuple/*!*/ unpack_from(CodeContext/*!*/ context, object fmt, [NotNone] IBufferProtocol/*!*/ buffer, long offset = 0) {
             return GetStructFromCache(context, fmt).unpack_from(context, buffer, offset);
         }
 

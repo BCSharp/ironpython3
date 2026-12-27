@@ -5,12 +5,10 @@
 #nullable enable
 
 using System;
-using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace IronPython.Runtime {
 
@@ -380,18 +378,17 @@ namespace IronPython.Runtime {
     public sealed class MemoryBufferProtocolWrapper<T> : IBufferProtocol where T : unmanaged {
         private readonly ReadOnlyMemory<T> _rom;
         private readonly Memory<T>? _memory;
-        private readonly char _format;
 
         public MemoryBufferProtocolWrapper(ReadOnlyMemory<T> memory) {
             _rom = memory;
             _memory = null;
-            _format = GetFormatChar();
+            _ = MemoryPythonBuffer<T>.DefaultFormat; // check if the type is supported
         }
 
         public MemoryBufferProtocolWrapper(Memory<T> memory) {
             _rom = memory;
             _memory = memory;
-            _format = GetFormatChar();
+            _ = MemoryPythonBuffer<T>.DefaultFormat; // check if the type is supported
         }
 
         public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
@@ -402,71 +399,21 @@ namespace IronPython.Runtime {
                 return null;
             }
 
-            return new MemoryBufferWrapper(this, flags);
+            return _memory.HasValue
+                ? new MemoryBufferWrapper(this, _memory.Value, flags)
+                : new MemoryBufferWrapper(this, _rom, flags);
         }
 
-        private static char GetFormatChar() {
-            Type type_T = typeof(T);
-            return Type.GetTypeCode(type_T) switch {
-                TypeCode.Boolean => '?',
-                TypeCode.SByte   => 'b',
-                TypeCode.Byte    => 'B',
-                TypeCode.Char    => 'u',
-                TypeCode.Int16   => 'h',
-                TypeCode.UInt16  => 'H',
-                TypeCode.Int32   => 'i',
-                TypeCode.UInt32  => 'I',
-                TypeCode.Int64   => 'q',
-                TypeCode.UInt64  => 'Q',
-                TypeCode.Single  => 'f',
-                TypeCode.Double  => 'd',
-                _ =>
-#if NET6_0_OR_GREATER
-                    type_T == typeof(Half) ? 'e' :
-#endif
-                    throw new ArgumentException("Unsupported type"),
-            };
-        }
-
-        private sealed unsafe class MemoryBufferWrapper : IPythonBuffer {
+        private sealed class MemoryBufferWrapper : MemoryPythonBuffer<T> {
             private readonly MemoryBufferProtocolWrapper<T> _wrapper;
-            private readonly BufferFlags _flags;
 
-            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, BufferFlags flags) {
-                _wrapper = wrapper;
-                _flags = flags;
-            }
+            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, Memory<T> memory, BufferFlags flags) : base(memory, flags)
+                => _wrapper = wrapper;
 
-            public void Dispose() { }
+            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, ReadOnlyMemory<T> memory, BufferFlags flags) : base(memory, flags)
+                => _wrapper = wrapper;
 
-            public object Object => _wrapper._memory ?? _wrapper._rom;
-
-            public bool IsReadOnly => !_wrapper._memory.HasValue;
-
-            public ReadOnlySpan<byte> AsReadOnlySpan() => MemoryMarshal.Cast<T, byte>(_wrapper._rom.Span);
-
-            public Span<byte> AsSpan() 
-                => _wrapper._memory.HasValue
-                    ? MemoryMarshal.Cast<T, byte>(_wrapper._memory.Value.Span)
-                    : throw new InvalidOperationException("ReadOnlyMemory is not writable");
-
-            public MemoryHandle Pin() => _wrapper._rom.Pin();
-
-            public int Offset => 0;
-
-            public string? Format => _flags.HasFlag(BufferFlags.Format) ? _wrapper._format.ToString() : null;
-
-            public int ItemCount => _wrapper._rom.Length;
-
-            public int ItemSize => sizeof(T);
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override object Object => _wrapper._memory ?? _wrapper._rom;
         }
     }
 }

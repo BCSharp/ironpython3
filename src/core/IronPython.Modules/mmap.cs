@@ -7,8 +7,6 @@
 #if FEATURE_MMAP
 
 using System;
-using System.Buffers;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -1340,76 +1338,40 @@ namespace IronPython.Modules {
 
             #endregion
 
-            public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
+            public unsafe IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
                 if (flags.HasFlag(BufferFlags.Writable) && IsReadOnly) {
                     if (throwOnError) {
                         throw PythonOps.BufferError("Object is not writable.");
                     }
                     return null;
                 }
-                return new MmapBuffer(this, flags);
+
+                var locker = new MmapLocker(this); // released by MmapBuffer
+                byte* pointer = null;
+                try {
+                    InterlockedOrState(StateBits.Exporting);
+                    _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+                    return new MmapBuffer(this, pointer, checked((nint)_view.Capacity), flags);
+                } catch {
+                    if (pointer is not null) _view.SafeMemoryMappedViewHandle.ReleasePointer();
+                    locker.Dispose();
+                    throw;
+                }
             }
 
-            private sealed unsafe class MmapBuffer : IPythonBuffer {
+            private sealed unsafe class MmapBuffer : UnmanagedPythonBuffer {
                 private readonly MmapDefault _mmap;
-                private readonly MmapLocker _locker;
-                private readonly BufferFlags _flags;
-                private SafeMemoryMappedViewHandle? _handle;
-                private byte* _pointer = null;
 
-                public MmapBuffer(MmapDefault mmap, BufferFlags flags) {
-                    _mmap = mmap;
-                    _flags = flags;
-                    _locker = new MmapLocker(mmap);
-                    mmap.InterlockedOrState(StateBits.Exporting);
-                    _handle = _mmap._view.SafeMemoryMappedViewHandle;
-                    ItemCount = _mmap.__len__() is int i ? i : throw new NotImplementedException();
-                }
+                public MmapBuffer(MmapDefault mmap, byte* pointer, nint length, BufferFlags flags) : base(pointer, length, flags)
+                    => _mmap = mmap;
 
-                public object Object => _mmap;
+                public override object Object => _mmap;
 
-                public bool IsReadOnly => _mmap.IsReadOnly;
+                public override bool IsReadOnly => _mmap.IsReadOnly;
 
-                public int Offset => 0;
-
-                public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-
-                public int ItemCount { get; }
-
-                public int ItemSize => 1;
-
-                public int NumOfDims => 1;
-
-                public IReadOnlyList<int>? Shape => null;
-
-                public IReadOnlyList<int>? Strides => null;
-
-                public IReadOnlyList<int>? SubOffsets => null;
-
-                public unsafe ReadOnlySpan<byte> AsReadOnlySpan() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new ReadOnlySpan<byte>(_pointer, ItemCount);
-                }
-
-                public unsafe Span<byte> AsSpan() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (IsReadOnly) throw new InvalidOperationException("object is not writable");
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new Span<byte>(_pointer, ItemCount);
-                }
-
-                public unsafe MemoryHandle Pin() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new MemoryHandle(_pointer);
-                }
-
-                public void Dispose() {
-                    var handle = Interlocked.Exchange(ref _handle, null);
-                    if (handle is null) return;
-                    if (_pointer is not null) handle.ReleasePointer();
-                    _locker.Dispose();
+                protected override void Release() {
+                    _mmap._view.SafeMemoryMappedViewHandle.ReleasePointer();
+                    _mmap.Release(exclusive: false);
                 }
             }
         }

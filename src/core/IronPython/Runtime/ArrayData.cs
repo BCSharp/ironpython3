@@ -96,7 +96,7 @@ namespace IronPython.Runtime {
 
         public void AddRange(IPythonBuffer data) {
             Debug.Assert(data.NumBytes() % Unsafe.SizeOf<T>() == 0);
-            int delta = data.NumBytes() / Unsafe.SizeOf<T>();
+            int delta = data.NumBytesInt32() / Unsafe.SizeOf<T>();
             lock (this) {
                 CheckBuffer();
                 EnsureSize((long)_size + delta);
@@ -454,16 +454,14 @@ namespace IronPython.Runtime {
             if (_bufferCount > 0) throw PythonOps.BufferError("Existing exports of data: object cannot be re-sized");
         }
 
-        private sealed class ArrayDataView : IPythonBuffer {
-            private readonly BufferFlags _flags;
+        private sealed class ArrayDataView : PythonBuffer {
             private readonly ArrayData<T> _arrayData;
             private readonly string _format;
 
-            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) {
+            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) : base(flags) {
                 Object = owner;
                 _format = format;
                 _arrayData = arrayData;
-                _flags = flags;
                 lock (_arrayData) {
                     _arrayData._bufferCount++;
                 }
@@ -471,7 +469,7 @@ namespace IronPython.Runtime {
 
             private bool _disposed = false;
 
-            public void Dispose() {
+            public override void Dispose() {
                 lock (_arrayData) {
                     if (_disposed) return;
                     _arrayData._bufferCount--;
@@ -479,31 +477,26 @@ namespace IronPython.Runtime {
                 }
             }
 
-            public object Object { get; }
+            public override object Object { get; }
 
-            public bool IsReadOnly => false;
+            public override nint MemoryLength => (nint)_arrayData._size * Unsafe.SizeOf<T>();
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
+            public override ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
 
-            public Span<byte> AsSpan() => _arrayData.AsByteSpan();
+            public override ReadOnlySpan<byte> AsReadOnlySpan(nint start, int length) => AsSpan(start, length);
 
-            public MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
+            public override Span<byte> AsSpan() => _arrayData.AsByteSpan();
 
-            public int Offset => 0;
+            public override Span<byte> AsSpan(nint start, int length)
+                => BufferWindow.Create(_arrayData._items.AsSpan(0, _arrayData._size), start, length);
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format)? _format : null;
+            public override MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
 
-            public int ItemCount => _arrayData.Count;
+            public override string? Format => Flags.HasFlag(BufferFlags.Format)? _format : null;
 
-            public int ItemSize => Unsafe.SizeOf<T>();
+            public override nint ItemCount => _arrayData.Count;
 
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override int ItemSize => Unsafe.SizeOf<T>();
         }
     }
 }

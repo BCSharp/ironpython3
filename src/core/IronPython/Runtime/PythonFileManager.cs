@@ -122,7 +122,7 @@ namespace IronPython.Runtime {
 #else
             byte[]? bytes = buffer.AsUnsafeWritableArray();
             if (bytes is not null) {
-                return _readStream.Read(bytes, 0, buffer.NumBytes());
+                return _readStream.Read(bytes, 0, buffer.NumBytesInt32());
             }
 
             var span = buffer.AsSpan();
@@ -142,16 +142,30 @@ namespace IronPython.Runtime {
 #endif
         }
 
-        public int Write(IPythonBuffer buffer) {
-            int count;
+        public nint Write(IPythonBuffer buffer) {
+            nint count = 0;
 #if NETCOREAPP
-            ReadOnlySpan<byte> bytes = buffer.AsReadOnlySpan();
-            count = bytes.Length;
-            _writeStream.Write(bytes);
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                _writeStream.Write(chunk);
+                count += chunk.Length;
+            }
 #else
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray() ?? buffer.ToArray();
-            count = buffer.NumBytes();
-            _writeStream.Write(bytes, 0, count);
+            byte[]? bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray();
+            if (bytes is not null) {
+                count = buffer.NumBytes();
+                _writeStream.Write(bytes, 0, (int)count);
+            } else {
+                bytes = ArrayPool<byte>.Shared.Rent(PythonBufferExtensions.CopyChunkLength);
+                try {
+                    foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks(PythonBufferExtensions.CopyChunkLength)) {
+                        chunk.CopyTo(bytes);
+                        _writeStream.Write(bytes, 0, chunk.Length);
+                        count += chunk.Length;
+                    }
+                } finally {
+                    ArrayPool<byte>.Shared.Return(bytes);
+                }
+            }
 #endif
             if (ClrModule.IsMono && count == 1) {
                 _writeStream.Flush(); // IO at this level is not supposed to buffer so we need to call Flush (only needed on Mono)

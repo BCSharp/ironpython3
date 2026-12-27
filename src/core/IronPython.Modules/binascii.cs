@@ -393,9 +393,11 @@ both encoded.  When quotetabs is set, space and tabs are encoded.")]
         public static object crc32([NotNone] IBufferProtocol data, uint crc = 0) {
             // TODO: [PythonIndex(overflow=mask)] uint crc = 0
             using var buffer = data.GetBuffer();
-            var res = crc32(buffer.AsReadOnlySpan(), crc);
-            if (res <= int.MaxValue) return (int)res;
-            return (BigInteger)res;
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                crc = crc32(chunk, crc);
+            }
+            if (crc <= int.MaxValue) return (int)crc;
+            return (BigInteger)crc;
         }
 
         private static uint crc32(ReadOnlySpan<byte> buffer, uint baseValue) {
