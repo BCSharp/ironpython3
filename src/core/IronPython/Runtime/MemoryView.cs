@@ -12,9 +12,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Linq;
 using System.Numerics;
-#if NET
 using System.Numerics.Tensors;
-#endif
 
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
@@ -197,12 +195,6 @@ namespace IronPython.Runtime {
                 throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
 
             nint memlen = buffer.MemoryLength;
-
-#if !NET
-            // without tensor spans, there is no access to the memory of large buffers
-            if (memlen > int.MaxValue)
-                throw PythonOps.OverflowError("memoryview: buffers larger than 2 GB require .NET");
-#endif
 
             if (   (buffer.ItemCount != 0 && !VerifyStructure(memlen, buffer.ItemSize, buffer.NumOfDims, buffer.Shape, buffer.Strides, buffer.Offset))
                 || (buffer.Shape == null && (buffer.Offset != 0 || buffer.NumBytes() != memlen))
@@ -1083,7 +1075,6 @@ namespace IronPython.Runtime {
             }
         }
 
-#if NET
         ReadOnlyTensorSpan<byte> IPythonBuffer.AsReadOnlyTensorSpan() {
             if (_buffer == null) throw new ObjectDisposedException(nameof(MemoryView));
 
@@ -1101,7 +1092,6 @@ namespace IronPython.Runtime {
 
         // Slicing of tensors is not free, and a tensor without data may have no dimensions to slice.
         private bool IsSubrange(nint memoryLength) => _isCContig && NumBytes != memoryLength;
-#endif
 
         MemoryHandle IPythonBuffer.Pin()
             => _buffer?.Pin() ?? throw new ObjectDisposedException(nameof(MemoryView));

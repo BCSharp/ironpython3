@@ -7,9 +7,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-#if NET
 using System.Numerics.Tensors;
-#endif
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -25,7 +23,7 @@ namespace IronPython.Runtime {
     /// A writable buffer has to override <see cref="IsReadOnly"/> and <see cref="AsSpan"/>.
     /// </para>
     /// <para>
-    /// On .NET, a buffer that may be larger than 2 GB has to override <c>AsReadOnlyTensorSpan</c>, and <c>AsTensorSpan</c> if writable.
+    /// A buffer that may be larger than 2 GB has to override <c>AsReadOnlyTensorSpan</c>, and <c>AsTensorSpan</c> if writable.
     /// If the memory is a managed array of items larger than one byte, use <c>AsBytes</c> to do so.
     /// </para>
     /// </remarks>
@@ -54,13 +52,13 @@ namespace IronPython.Runtime {
         /// <inheritdoc/>
         public virtual Span<byte> AsSpan() => throw new InvalidOperationException("buffer is not writable");
 
-#if NET
         /// <inheritdoc/>
         public virtual ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => new(AsReadOnlySpan());
 
         /// <inheritdoc/>
         public virtual TensorSpan<byte> AsTensorSpan() => new(AsSpan());
 
+#if NET
         /// <summary>
         /// Reinterprets a span of items as a tensor span of bytes, whose length may exceed the limit of a regular span.
         /// </summary>
@@ -122,8 +120,6 @@ namespace IronPython.Runtime {
     /// </summary>
     /// <remarks>
     /// The derived class provides only the address and the length of the memory; the code is the same for all target frameworks.
-    /// However, the frameworks without support for tensor spans do not give access to the memory of buffers larger than 2 GB,
-    /// other than by using <see cref="Pin"/>.
     /// </remarks>
     public abstract unsafe class UnmanagedBuffer : ContiguousBuffer {
         /// <inheritdoc cref="ContiguousBuffer(BufferFlags)"/>
@@ -145,7 +141,6 @@ namespace IronPython.Runtime {
         public sealed override Span<byte> AsSpan()
             => !IsReadOnly ? new((void*)Address, checked((int)MemoryLength)) : base.AsSpan();
 
-#if NET
         /// <inheritdoc/>
         public sealed override ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan()
             => new((byte*)Address, MemoryLength);
@@ -153,7 +148,6 @@ namespace IronPython.Runtime {
         /// <inheritdoc/>
         public sealed override TensorSpan<byte> AsTensorSpan()
             => !IsReadOnly ? new((byte*)Address, MemoryLength) : base.AsTensorSpan();
-#endif
 
         /// <inheritdoc/>
         public sealed override MemoryHandle Pin() => new((void*)Address);

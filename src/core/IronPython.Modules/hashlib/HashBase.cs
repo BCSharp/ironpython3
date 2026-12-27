@@ -78,8 +78,11 @@ namespace IronPython.Modules {
                 digest.BlockUpdate(chunk);
             }
 #else
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.ToArray();
-            digest.BlockUpdate(bytes, 0, bytes.Length);
+            if (buffer.AsUnsafeArray() is byte[] bytes) {
+                digest.BlockUpdate(bytes, 0, bytes.Length);
+            } else {
+                buffer.CopyInBlocks((block, count) => digest.BlockUpdate(block, 0, count));
+            }
 #endif
         }
 

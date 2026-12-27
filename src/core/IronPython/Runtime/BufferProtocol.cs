@@ -9,9 +9,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-#if NET
 using System.Numerics.Tensors;
-#endif
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -188,7 +186,7 @@ namespace IronPython.Runtime {
     /// The client should make sure that all obtained memory handles are disposed before the buffer itself is disposed.
     /// </item>
     /// <item>
-    /// The buffer may be larger than 2 GB. The whole of such a buffer is accessible as a tensor span, which requires .NET.
+    /// The buffer may be larger than 2 GB. The whole of such a buffer is accessible as a tensor span.
     /// Clients that process the data piece by piece should use <see cref="PythonBufferExtensions.EnumerateChunks"/>,
     /// and those that need random access, <see cref="PythonBufferExtensions.AsReadOnlySpan(IPythonBuffer, nint, int)"/>.
     /// </item>
@@ -240,7 +238,6 @@ namespace IronPython.Runtime {
         /// </exception>
         Span<byte> AsSpan();
 
-#if NET
         /// <summary>
         /// Read-only access to the same memory as provided by <see cref="AsReadOnlySpan"/>, but without the limit of its size.
         /// </summary>
@@ -248,14 +245,18 @@ namespace IronPython.Runtime {
         /// <para>
         /// The tensor is always one-dimensional and dense: it represents the raw memory, not the structure of the data in it,
         /// which is described only by <see cref="Offset"/>, <see cref="Shape"/>, and <see cref="Strides"/>.
-        /// To obtain a tensor of buffer items, use <see cref="PythonBufferExtensions.AsReadOnlyTensorSpan{T}"/>.
+        /// To obtain a tensor of buffer items, use <c>AsReadOnlyTensorSpan&lt;T&gt;</c>, available on .NET.
         /// </para>
         /// <para>
         /// A tensor span is much larger than a regular span and more expensive to create, therefore it should be avoided for small buffers.
         /// The default implementation is sufficient for the exporters whose memory always fits in a regular span.
         /// </para>
         /// </remarks>
+#if NET
         ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => new(AsReadOnlySpan());
+#else
+        ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan();
+#endif
 
         /// <summary>
         /// Writable access to the same memory as provided by <see cref="AsReadOnlyTensorSpan"/>.
@@ -264,7 +265,10 @@ namespace IronPython.Runtime {
         /// <exception cref="InvalidOperationException">
         /// Thrown if accessed on a read-only buffer (<see cref="IsReadOnly"/> is true).
         /// </exception>
+#if NET
         TensorSpan<byte> AsTensorSpan() => new(AsSpan());
+#else
+        TensorSpan<byte> AsTensorSpan();
 #endif
 
         /// <summary>
@@ -364,13 +368,8 @@ namespace IronPython.Runtime {
         /// <param name="buffer">The buffer to access.</param>
         /// <param name="offset">Offset in bytes from the beginning of buffer memory, not from <see cref="IPythonBuffer.Offset"/>.</param>
         /// <param name="length">Length of the part in bytes.</param>
-        /// <exception cref="OverflowException">
-        /// The buffer is larger than 2 GB and the framework does not support tensor spans.
-        /// </exception>
         public static ReadOnlySpan<byte> AsReadOnlySpan(this IPythonBuffer buffer, nint offset, int length) {
-#if NET
             if (buffer.MemoryLength > int.MaxValue) return GetLargeSpan(buffer, offset, length);
-#endif
             return buffer.AsReadOnlySpan().Slice(checked((int)offset), length);
         }
 
@@ -379,13 +378,10 @@ namespace IronPython.Runtime {
         /// </summary>
         /// <inheritdoc cref="AsReadOnlySpan(IPythonBuffer, nint, int)"/>
         public static Span<byte> AsSpan(this IPythonBuffer buffer, nint offset, int length) {
-#if NET
             if (buffer.MemoryLength > int.MaxValue) return GetLargeWritableSpan(buffer, offset, length);
-#endif
             return buffer.AsSpan().Slice(checked((int)offset), length);
         }
 
-#if NET
         // Separate methods, so that the callers do not reserve and clear stack space for a tensor span if the buffer is small.
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -401,6 +397,7 @@ namespace IronPython.Runtime {
             return buffer.AsTensorSpan().GetSpan([offset], length);
         }
 
+#if NET
         /// <summary>
         /// Read-only access to buffer items as a tensor of the same shape as the buffer.
         /// </summary>
@@ -451,6 +448,20 @@ namespace IronPython.Runtime {
             nint available = (buffer.MemoryLength - buffer.Offset) / itemSize;
             ref T first = ref Unsafe.As<byte, T>(ref Unsafe.Add(ref memory, buffer.Offset));
             return TensorMarshal.CreateTensorSpan(ref first, available, lengths, strides, pinned);
+        }
+#else
+        /// <summary>
+        /// Passes the data to a consumer that accepts only arrays, in blocks of limited length.
+        /// </summary>
+        internal static void CopyInBlocks(this IPythonBuffer buffer, Action<byte[], int> consume) {
+            byte[] block = new byte[(int)Math.Min((long)buffer.NumBytes(), 0x10000)];
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                for (int start = 0; start < chunk.Length; start += block.Length) {
+                    int length = Math.Min(block.Length, chunk.Length - start);
+                    chunk.Slice(start, length).CopyTo(block);
+                    consume(block, length);
+                }
+            }
         }
 #endif
 
@@ -511,7 +522,7 @@ namespace IronPython.Runtime {
         /// The returned array is unsafe because it should not be written to.
         /// </summary>
         internal static byte[]? AsUnsafeArray(this IPythonBuffer buffer) {
-            if (!buffer.IsCContiguous())
+            if (!buffer.IsCContiguous() || buffer.MemoryLength > int.MaxValue)
                 return null;
 
             ReadOnlySpan<byte> bufdata = buffer.AsReadOnlySpan();
@@ -538,7 +549,7 @@ namespace IronPython.Runtime {
         /// The returned array is unsafe because it can be longer than the buffer.
         /// </summary>
         internal static byte[]? AsUnsafeWritableArray(this IPythonBuffer buffer) {
-            if (!buffer.IsCContiguous() || buffer.IsReadOnly)
+            if (!buffer.IsCContiguous() || buffer.IsReadOnly || buffer.MemoryLength > int.MaxValue)
                 return null;
 
             Span<byte> bufdata = buffer.AsSpan();

@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 
 using IronPython.Hosting;
@@ -42,6 +43,10 @@ namespace IronPythonTest {
             public nint MemoryLength => _data.Length;
             public ReadOnlySpan<byte> AsReadOnlySpan() => _data;
             public Span<byte> AsSpan() => _data;
+#if !NET // no default interface methods
+            public ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => new(_data);
+            public TensorSpan<byte> AsTensorSpan() => new(_data);
+#endif
             public MemoryHandle Pin() => _data.AsMemory().Pin();
             public nint Offset { get; set; }
             public string Format { get; set; } = "B";
@@ -201,7 +206,7 @@ namespace IronPythonTest {
                 Assert.Throws<OverflowException>(() => buffer.AsReadOnlySpan());
                 Assert.Throws<OverflowException>(() => buffer.AsSpan());
                 Assert.Throws<OverflowException>(() => buffer.ToArray());
-#if NET
+
                 Assert.That(buffer.AsReadOnlySpan(last, 1)[0], Is.EqualTo(42));
                 buffer.AsSpan(last - 1, 2)[0] = 41;
                 Assert.That(buffer.AsReadOnlySpan(last - 1, 2).ToArray(), Is.EqualTo(new byte[] { 41, 42 }));
@@ -218,19 +223,10 @@ namespace IronPythonTest {
                     if (total == LargeSize) Assert.That(chunk[chunk.Length - 1], Is.EqualTo(42));
                 }
                 Assert.That(total, Is.EqualTo(LargeSize));
-#else
-                Assert.Throws<OverflowException>(() => buffer.AsReadOnlySpan(0, 1));
-                Assert.Throws<OverflowException>(() => buffer.EnumerateChunks().MoveNext());
-#endif
             }
-
-#if !NET
-            Assert.Throws<OverflowException>(() => new MemoryView(block));
-#endif
             Assert.That(block.Exports, Is.EqualTo(0));
         }
 
-#if NET
         [Test]
         public void Buffer_LargeStridedMemory() {
             Python.CreateEngine(); // conversions done by memoryview need a runtime
@@ -251,6 +247,7 @@ namespace IronPythonTest {
             Assert.That(block.Exports, Is.EqualTo(0));
         }
 
+#if NET
         [Test]
         public void Buffer_LargeManagedMemoryIsNotPinned() {
             if (IntPtr.Size < 8) Assert.Ignore("requires a 64-bit process");

@@ -150,9 +150,13 @@ namespace IronPython.Runtime {
                 _writeStream.Write(chunk);
             }
 #else
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray() ?? buffer.ToArray();
-            count = buffer.NumBytesAsInt32();
-            _writeStream.Write(bytes, 0, (int)count);
+            byte[]? bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray();
+            count = buffer.NumBytes();
+            if (bytes is not null) {
+                _writeStream.Write(bytes, 0, (int)count);
+            } else {
+                buffer.CopyInBlocks((block, length) => _writeStream.Write(block, 0, length));
+            }
 #endif
             if (ClrModule.IsMono && count == 1) {
                 _writeStream.Flush(); // IO at this level is not supposed to buffer so we need to call Flush (only needed on Mono)
