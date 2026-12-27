@@ -4,12 +4,10 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 using IronPython.Runtime;
-using IronPython.Runtime.Exceptions;
 
 namespace IronPython.Benchmarks;
 
@@ -36,42 +34,27 @@ public sealed unsafe class NativeBlock : IBufferProtocol, IDisposable {
         _pointer = null;
     }
 
-    public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
-        if (_length > int.MaxValue) {
-            return throwOnError ? throw new BufferException("Object is too large") : null;
-        }
-        return new View(this, flags);
-    }
+    public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) => new View(this, flags);
 
-    private sealed class View : IPythonBuffer {
+    private sealed class View : PythonBuffer {
         private NativeBlock? _block;
-        private readonly BufferFlags _flags;
 
-        public View(NativeBlock block, BufferFlags flags) {
+        public View(NativeBlock block, BufferFlags flags) : base(flags) {
             _block = block;
-            _flags = flags;
             Interlocked.Increment(ref block._exports);
         }
 
-        public void Dispose() {
+        public override void Dispose() {
             NativeBlock? block = Interlocked.Exchange(ref _block, null);
             if (block is not null) Interlocked.Decrement(ref block._exports);
         }
 
         private NativeBlock Block => _block ?? throw new ObjectDisposedException(nameof(View));
 
-        public object Object => Block;
-        public bool IsReadOnly => false;
-        public ReadOnlySpan<byte> AsReadOnlySpan() => new(Block._pointer, (int)Block._length);
-        public Span<byte> AsSpan() => new(Block._pointer, (int)Block._length);
-        public MemoryHandle Pin() => new(Block._pointer);
-        public int Offset => 0;
-        public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-        public int ItemCount => (int)Block._length;
-        public int ItemSize => 1;
-        public int NumOfDims => 1;
-        public IReadOnlyList<int>? Shape => null;
-        public IReadOnlyList<int>? Strides => null;
-        public IReadOnlyList<int>? SubOffsets => null;
+        public override object Object => Block;
+        public override bool IsReadOnly => false;
+        public override ReadOnlyNativeSpan<byte> AsReadOnlyNativeSpan() => new(Block._pointer, Block._length);
+        public override NativeSpan<byte> AsNativeSpan() => new(Block._pointer, Block._length);
+        public override MemoryHandle Pin() => new(Block._pointer);
     }
 }
