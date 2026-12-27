@@ -531,6 +531,9 @@ namespace IronPython.Runtime {
     /// </summary>
     /// <seealso cref="PythonBufferExtensions.EnumerateChunks"/>
     public ref struct BufferChunkEnumerator {
+        // Small buffers are read faster if the JIT can keep the enumerator in registers rather than in memory. Therefore
+        // the address of the enumerator or of any of its fields must not be passed to a method that may be not inlined.
+
         private struct Dimension {
             public nint Count;
             public nint Stride;
@@ -560,8 +563,8 @@ namespace IronPython.Runtime {
                 Debug.Assert(buffer.Offset == 0);
                 _runRemaining = _runLength = buffer.MemoryLength;
             } else {
-                _dimensions = GetDimensions(buffer, strides, out _runLength);
-                _runRemaining = _runLength;
+                _dimensions = GetDimensions(buffer, strides, out nint runLength);
+                _runRemaining = _runLength = runLength;
                 _position = _runStart = buffer.Offset;
                 if (buffer.MemoryLength <= int.MaxValue) {
                     _memory = buffer.AsReadOnlySpan();
@@ -621,7 +624,12 @@ namespace IronPython.Runtime {
 
         public bool MoveNext() {
             if (!MoveNext(out nint start, out int length)) return false;
-            _current = _memory.IsEmpty ? _buffer.AsReadOnlySpan(start, length) : _memory.Slice(checked((int)start), length);
+            // Not a conditional expression, which also makes the JIT keep the enumerator in memory (.NET 10).
+            if (_memory.IsEmpty) {
+                _current = _buffer.AsReadOnlySpan(start, length);
+            } else {
+                _current = _memory.Slice(checked((int)start), length);
+            }
             return true;
         }
 
@@ -643,23 +651,30 @@ namespace IronPython.Runtime {
         }
 
         private bool MoveToNextRun() {
-            Dimension[]? dimensions = _dimensions;
-            if (dimensions == null) return false;
+            if (_dimensions == null) return false;
 
+            nint runStart = _runStart;
+            if (!MoveToNextIndex(_dimensions, ref runStart)) {
+                _dimensions = null;
+                return false;
+            }
+
+            _position = _runStart = runStart;
+            _runRemaining = _runLength;
+            return true;
+        }
+
+        private static bool MoveToNextIndex(Dimension[] dimensions, ref nint runStart) {
             for (int i = 0; i < dimensions.Length; i++) {
                 ref Dimension dimension = ref dimensions[i];
                 if (++dimension.Index < dimension.Count) {
-                    _runStart += dimension.Stride;
-                    _position = _runStart;
-                    _runRemaining = _runLength;
+                    runStart += dimension.Stride;
                     return true;
                 }
                 // back to the beginning of this dimension and on to the next index of the outer one
                 dimension.Index = 0;
-                _runStart -= (dimension.Count - 1) * dimension.Stride;
+                runStart -= (dimension.Count - 1) * dimension.Stride;
             }
-
-            _dimensions = null;
             return false;
         }
     }
