@@ -380,18 +380,18 @@ namespace IronPython.Runtime {
     public sealed class MemoryBufferProtocolWrapper<T> : IBufferProtocol where T : unmanaged {
         private readonly ReadOnlyMemory<T> _rom;
         private readonly Memory<T>? _memory;
-        private readonly char _format;
+        private readonly string _format;
 
         public MemoryBufferProtocolWrapper(ReadOnlyMemory<T> memory) {
             _rom = memory;
             _memory = null;
-            _format = GetFormatChar();
+            _format = GetFormatChar().ToString();
         }
 
         public MemoryBufferProtocolWrapper(Memory<T> memory) {
             _rom = memory;
             _memory = memory;
-            _format = GetFormatChar();
+            _format = GetFormatChar().ToString();
         }
 
         public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
@@ -428,45 +428,31 @@ namespace IronPython.Runtime {
             };
         }
 
-        private sealed unsafe class MemoryBufferWrapper : IPythonBuffer {
+        private sealed unsafe class MemoryBufferWrapper : PythonBuffer {
             private readonly MemoryBufferProtocolWrapper<T> _wrapper;
-            private readonly BufferFlags _flags;
 
-            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, BufferFlags flags) {
+            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, BufferFlags flags) : base(flags, wrapper._format) {
                 _wrapper = wrapper;
-                _flags = flags;
             }
 
-            public void Dispose() { }
+            public override void Dispose() { }
 
-            public object Object => _wrapper._memory ?? _wrapper._rom;
+            public override object Object => _wrapper._memory ?? _wrapper._rom;
 
-            public bool IsReadOnly => !_wrapper._memory.HasValue;
+            public override bool IsReadOnly => !_wrapper._memory.HasValue;
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => MemoryMarshal.Cast<T, byte>(_wrapper._rom.Span);
+            public override ReadOnlyNativeSpan<byte> AsReadOnlyNativeSpan() => NativeSpan.AsBytes(_wrapper._rom.Span);
 
-            public Span<byte> AsSpan() 
+            public override NativeSpan<byte> AsNativeSpan()
                 => _wrapper._memory.HasValue
-                    ? MemoryMarshal.Cast<T, byte>(_wrapper._memory.Value.Span)
+                    ? NativeSpan.AsBytes(_wrapper._memory.Value.Span)
                     : throw new InvalidOperationException("ReadOnlyMemory is not writable");
 
-            public MemoryHandle Pin() => _wrapper._rom.Pin();
+            public override MemoryHandle Pin() => _wrapper._rom.Pin();
 
-            public int Offset => 0;
+            public override nint ItemCount => _wrapper._rom.Length;
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format) ? _wrapper._format.ToString() : null;
-
-            public int ItemCount => _wrapper._rom.Length;
-
-            public int ItemSize => sizeof(T);
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override int ItemSize => sizeof(T);
         }
     }
 }

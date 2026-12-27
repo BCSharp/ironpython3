@@ -34,7 +34,7 @@ namespace IronPython.Runtime {
         IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags);
     }
 
-    internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : struct {
+    internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : unmanaged {
         private T[] _items;
         private int _size;
         private PinnedHandle? _dataHandle;
@@ -96,11 +96,11 @@ namespace IronPython.Runtime {
 
         public void AddRange(IPythonBuffer data) {
             Debug.Assert(data.NumBytes() % Unsafe.SizeOf<T>() == 0);
-            int delta = data.NumBytes() / Unsafe.SizeOf<T>();
+            int delta = checked((int)(data.NumBytes() / Unsafe.SizeOf<T>()));
             lock (this) {
                 CheckBuffer();
                 EnsureSize((long)_size + delta);
-                data.CopyTo(MemoryMarshal.AsBytes(_items.AsSpan(_size)));
+                data.CopyTo(NativeSpan.AsBytes(_items.AsSpan(_size)));
                 _size += delta;
             }
         }
@@ -454,16 +454,12 @@ namespace IronPython.Runtime {
             if (_bufferCount > 0) throw PythonOps.BufferError("Existing exports of data: object cannot be re-sized");
         }
 
-        private sealed class ArrayDataView : IPythonBuffer {
-            private readonly BufferFlags _flags;
+        private sealed class ArrayDataView : PythonBuffer {
             private readonly ArrayData<T> _arrayData;
-            private readonly string _format;
 
-            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) {
+            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) : base(flags, format) {
                 Object = owner;
-                _format = format;
                 _arrayData = arrayData;
-                _flags = flags;
                 lock (_arrayData) {
                     _arrayData._bufferCount++;
                 }
@@ -471,7 +467,7 @@ namespace IronPython.Runtime {
 
             private bool _disposed = false;
 
-            public void Dispose() {
+            public override void Dispose() {
                 lock (_arrayData) {
                     if (_disposed) return;
                     _arrayData._bufferCount--;
@@ -479,31 +475,19 @@ namespace IronPython.Runtime {
                 }
             }
 
-            public object Object { get; }
+            public override object Object { get; }
 
-            public bool IsReadOnly => false;
+            public override bool IsReadOnly => false;
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
+            public override ReadOnlyNativeSpan<byte> AsReadOnlyNativeSpan() => AsNativeSpan();
 
-            public Span<byte> AsSpan() => _arrayData.AsByteSpan();
+            public override NativeSpan<byte> AsNativeSpan() => NativeSpan.AsBytes(_arrayData._items.AsSpan(0, _arrayData._size));
 
-            public MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
+            public override MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
 
-            public int Offset => 0;
+            public override nint ItemCount => _arrayData.Count;
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format)? _format : null;
-
-            public int ItemCount => _arrayData.Count;
-
-            public int ItemSize => Unsafe.SizeOf<T>();
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override int ItemSize => Unsafe.SizeOf<T>();
         }
     }
 }

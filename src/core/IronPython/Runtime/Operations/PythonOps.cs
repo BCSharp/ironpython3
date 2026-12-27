@@ -1005,6 +1005,15 @@ namespace IronPython.Runtime.Operations {
             }
         }
 
+        /// <summary>
+        /// Called from generated code. Converts a value returned by __len__ to the truth value of the object.
+        /// </summary>
+        public static bool ConvertLengthToBool(object len) {
+            if (LengthResultToInt(len, out int res, out BigInteger bigRes)) return res != 0;
+            if (bigRes > long.MaxValue) throw OverflowError("cannot fit 'int' into an index-sized integer");
+            return true;
+        }
+
         public static int Length(object? o) {
             if (Length(o, out int res, out _)) {
                 return res;
@@ -1521,6 +1530,18 @@ namespace IronPython.Runtime.Operations {
             }
             res = v;
             return true;
+        }
+
+        internal static long FixIndex(long v, long len) {
+            if (!TryFixIndex(v, len, out long fixedIndex)) {
+                throw PythonOps.IndexError("index out of range: {0}", v);
+            }
+            return fixedIndex;
+        }
+
+        internal static bool TryFixIndex(long v, long len, out long res) {
+            res = v < 0 ? v + len : v;
+            return (ulong)res < (ulong)len;
         }
 
         public static void InitializeForFinalization(CodeContext/*!*/ context, object newObject) {

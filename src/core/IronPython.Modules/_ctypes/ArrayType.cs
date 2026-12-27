@@ -189,7 +189,7 @@ namespace IronPython.Modules {
             internal void SetRawValue(MemoryHolder owner, int offset, object value) {
                 Debug.Assert(_type is SimpleType st && st._type == SimpleTypeKind.Char);
                 if (value is IBufferProtocol bufferProtocol) {
-                    var buffer = bufferProtocol.GetBuffer();
+                    using var buffer = bufferProtocol.GetBuffer();
                     var span = buffer.AsReadOnlySpan();
                     if (span.Length > _length) {
                         throw PythonOps.ValueError("byte string too long ({0}, maximum length {1})", span.Length, _length);

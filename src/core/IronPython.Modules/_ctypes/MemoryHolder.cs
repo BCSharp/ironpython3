@@ -88,8 +88,8 @@ namespace IronPython.Modules {
             if (size < 0) throw new ArgumentOutOfRangeException(nameof(size), size, "Non-negative number required.");
             if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset), offset, "Non-negative number required.");
 
-            int bufSize = buffer.NumBytes();
-            ReadOnlySpan<byte> memblock = buffer.AsSpan();
+            nint bufSize = buffer.NumBytes();
+            ReadOnlyNativeSpan<byte> memblock = buffer.AsNativeSpan();
             if (memblock.Length != bufSize) new ArgumentException("Invalid buffer.");
             if (size > bufSize - offset) throw new ArgumentException("Requested memory block exceeds buffer boundaries.");
 

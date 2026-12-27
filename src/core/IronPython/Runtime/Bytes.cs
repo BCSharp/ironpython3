@@ -1299,43 +1299,25 @@ namespace IronPython.Runtime {
             return new BytesView(this, flags);
         }
 
-        private sealed class BytesView : IPythonBuffer {
-            private readonly BufferFlags _flags;
+        private sealed class BytesView : PythonBuffer {
             private readonly Bytes _exporter;
 
-            public BytesView(Bytes bytes, BufferFlags flags) {
+            public BytesView(Bytes bytes, BufferFlags flags) : base(flags) {
                 _exporter = bytes;
-                _flags = flags;
             }
 
-            public void Dispose() { }
+            public override void Dispose() { }
 
-            public object Object => _exporter;
+            public override object Object => _exporter;
 
-            public bool IsReadOnly => true;
+            public override ReadOnlyNativeSpan<byte> AsReadOnlyNativeSpan() => _exporter._bytes;
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _exporter._bytes;
-
-            public Span<byte> AsSpan()
+            public override NativeSpan<byte> AsNativeSpan()
                 => throw new InvalidOperationException("bytes object is not writable");
 
-            public MemoryHandle Pin() => _exporter._bytes.AsMemory().Pin();
+            public override MemoryHandle Pin() => _exporter._bytes.AsMemory().Pin();
 
-            public int Offset => 0;
-
-            public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-
-            public int ItemCount => _exporter._bytes.Length;
-
-            public int ItemSize => 1;
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override nint ItemCount => _exporter._bytes.Length;
         }
 
         #endregion

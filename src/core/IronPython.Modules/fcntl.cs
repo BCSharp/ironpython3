@@ -153,17 +153,17 @@ public static class PythonFcntl {
         ulong cmd = unchecked((ulong)request);
 
         const int defaultBufSize = 1024;
-        int bufSize;
+        nint bufSize;
         IPythonBuffer? buf = null;
 
         if (mutate_flag) {
             buf = arg.GetBufferNoThrow(BufferFlags.Writable);
         }
         if (buf is not null) {
-            bufSize = buf.AsSpan().Length;  // check early if buf is indeed writable
+            bufSize = buf.AsNativeSpan().Length;  // check early if buf is indeed writable
         } else {
             buf = arg.GetBuffer(BufferFlags.Simple);
-            bufSize = buf.AsReadOnlySpan().Length;
+            bufSize = buf.AsReadOnlyNativeSpan().Length;
             if (bufSize > defaultBufSize) {
                 buf.Dispose();
                 throw PythonOps.ValueError("ioctl bytes arg too long");
@@ -203,13 +203,13 @@ public static class PythonFcntl {
             }
             if (mutate_flag) {
                 if (!in_place) {
-                    workSpan.Slice(0, bufSize).CopyTo(buf.AsSpan());
+                    workSpan.Slice(0, (int)bufSize).CopyTo(buf.AsSpan());
                 }
                 return ScriptingRuntimeHelpers.Int32ToObject(result);
             } else {
                 Debug.Assert(!in_place);
                 byte[] response = new byte[bufSize];
-                workSpan.Slice(0, bufSize).CopyTo(response);
+                workSpan.Slice(0, (int)bufSize).CopyTo(response);
                 return Bytes.Make(response);
             }
         } finally {

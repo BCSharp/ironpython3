@@ -62,10 +62,7 @@ namespace IronPython.Runtime.Binding {
 
             if (sf.Success) {
                 return new DynamicMetaObject(
-                    GetConvertByLengthBody(
-                        context,
-                        sf.Target.Expression
-                    ),
+                    GetConvertByLengthBody(sf.Target.Expression),
                     sf.Target.Restrictions
                 );
             }
@@ -76,22 +73,21 @@ namespace IronPython.Runtime.Binding {
         /// <summary>
         /// Used for conversions to bool
         /// </summary>
-        private static Expression/*!*/ GetConvertByLengthBody(PythonContext/*!*/ state, Expression/*!*/ call) {
-            Assert.NotNull(state, call);
+        private static Expression/*!*/ GetConvertByLengthBody(Expression/*!*/ call) {
+            Assert.NotNull(call);
 
-            Expression callAsInt = call;
             if (call.Type != typeof(int)) {
-                callAsInt = DynamicExpression.Dynamic(
-                    state.Convert(typeof(int), ConversionResultKind.ExplicitCast),
-                    typeof(int),
-                    Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.Index))!, call)
+                // the length may exceed the range of int
+                return Ast.Call(
+                    typeof(PythonOps).GetMethod(nameof(PythonOps.ConvertLengthToBool))!,
+                    AstUtils.Convert(call, typeof(object))
                 );
             }
 
             var res = Expression.Parameter(typeof(int));
             return Ast.Block(
                 new[] { res },
-                Ast.Assign(res, callAsInt),
+                Ast.Assign(res, call),
                 Ast.IfThen(Ast.LessThan(res, Ast.Constant(0)),
                     Ast.Throw(
                         Ast.Call(
