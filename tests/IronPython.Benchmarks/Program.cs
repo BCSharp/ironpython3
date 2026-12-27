@@ -47,5 +47,6 @@ ManualConfig config = ManualConfig.Create(DefaultConfig.Instance)
 if (!args.Contains("--job")) config.AddJob(job);
 
 Console.WriteLine($"// Design variant: {VariantAdapter.Name}");
+SelfCheck.AnnounceVariant();
 var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, config);
 return summaries.Any(s => s.HasCriticalValidationErrors || s.Reports.Any(r => !r.Success)) ? 1 : 0;
