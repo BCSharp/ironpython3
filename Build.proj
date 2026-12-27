@@ -111,6 +111,16 @@
           DestinationFolder="$(StageDir)\%(RecursiveDir)" />
   </Target>
 
+  <Target Name="_CopyTensorsReferences" DependsOnTargets="_MakeStageDir">
+    <ItemGroup>
+      <TensorsReferenceFiles
+          Include="$(BinDir)\$(Configuration)\*\System.Numerics.Tensors.dll" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(TensorsReferenceFiles)"
+          DestinationFolder="$(StageDir)\%(RecursiveDir)" />
+  </Target>
+
   <Target Name="_CopyMainStageFiles" DependsOnTargets="_MakeStageDir">
     <Copy SourceFiles="@(MainStageFiles)" DestinationFolder="$(StageDir)" />
   </Target>
@@ -127,6 +137,7 @@
       _PlatformStage;
       _CopyDlrMainReferences;
       _CopyMonoUnixReferences;
+      _CopyTensorsReferences;
       _CopyMainStageFiles;
       _CopyStdLib;
     </StageDependsOn>
