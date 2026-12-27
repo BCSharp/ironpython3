@@ -53,5 +53,8 @@ On other systems, `net462` runs on Mono. That is good enough for functional test
 about .NET Framework. The maximum speed of code compiled for .NET Framework is the same for 4.6.2 and 4.7,
 because both run on the same installed runtime and none of the packages in use has a separate version for 4.7.
 
+BenchmarkDotNet builds the project that it finds in the current directory, therefore each variant has to be measured from
+the root of its own worktree. `measure.ps1` takes care of that, and the benchmarks fail if they contain a wrong variant.
+
 Set `SUITES_TMP` to change the parent directory of temporary files used by the suites (default `/tmp`).
 Benchmark results are placed in directory `artifacts`, which is not versioned.

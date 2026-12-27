@@ -15,7 +15,7 @@ param(
     [string[]] $Frameworks,
     # Names without the common prefix, e.g. baseline, nativespan. Default: all
     [string[]] $Variants,
-    [string[]] $Filter = @('*'),
+    [string[]] $Filter = @('*.Benchmarks.*'),
     [string] $Results = (Join-Path $PSScriptRoot 'artifacts/measure'),
     [switch] $NoBuild
 )
@@ -26,8 +26,11 @@ $isWindowsOS = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 # started from another shell, a list arrives as a single string
 $Frameworks = @($Frameworks | Where-Object { $_ } | ForEach-Object { $_ -split ',' })
 $Variants = @($Variants | Where-Object { $_ } | ForEach-Object { $_ -split ',' })
-$Filter = @($Filter | ForEach-Object { $_ -split ',' })
+$Filter = @($Filter | ForEach-Object { $_ -split ',' } | ForEach-Object { if ($_ -eq '*') { '*.Benchmarks.*' } else { $_ } }) # PowerShell would expand * to file names
 if (-not $Frameworks) { $Frameworks = @('net11.0', 'net10.0'); if ($isWindowsOS) { $Frameworks += 'net462' } }
+
+New-Item -ItemType Directory -Force $Results | Out-Null
+$Results = (Resolve-Path $Results).Path
 
 $worktrees = [ordered]@{}
 $path = $null
@@ -42,9 +45,14 @@ if ($worktrees.Count -eq 0) { throw "No worktrees on branches $prefix* found" }
 
 function Invoke-Benchmarks([string] $root, [string] $framework, [string[]] $arguments) {
     $bin = Join-Path $root "tests/IronPython.Benchmarks/bin/Release/$framework/IronPython.Benchmarks"
-    if ($framework -notlike 'net4*') { & dotnet "$bin.dll" @arguments }
-    elseif ($isWindowsOS) { & "$bin.exe" @arguments }
-    else { & mono "$bin.exe" @arguments }
+    Push-Location $root # BenchmarkDotNet builds the project that it finds in the current directory
+    try {
+        if ($framework -notlike 'net4*') { & dotnet "$bin.dll" @arguments }
+        elseif ($isWindowsOS) { & "$bin.exe" @arguments }
+        else { & mono "$bin.exe" @arguments }
+    } finally {
+        Pop-Location
+    }
 }
 
 if (-not $NoBuild) {

@@ -17,7 +17,26 @@ namespace IronPython.Benchmarks;
 ///   so that all design variants are known to do the same work.
 /// </summary>
 internal static class SelfCheck {
+    private const string ExpectedVariant = "BUFFER_PROTOCOL_VARIANT";
     private static int _failures;
+
+    /// <summary>
+    ///   Tells the benchmark processes, which are started from this one, what design variant they have to contain.
+    /// </summary>
+    public static void AnnounceVariant() => Environment.SetEnvironmentVariable(ExpectedVariant, VariantAdapter.Name);
+
+    /// <summary>
+    ///   Verifies that this benchmark process contains the announced design variant.
+    /// </summary>
+    /// <remarks>
+    ///   BenchmarkDotNet builds the project that it finds in the current directory. If started from a wrong worktree,
+    ///   it would silently measure another variant.
+    /// </remarks>
+    public static void VerifyVariant() {
+        if (Environment.GetEnvironmentVariable(ExpectedVariant) is string expected && expected != VariantAdapter.Name) {
+            throw new InvalidOperationException($"Variant {VariantAdapter.Name} would be measured instead of {expected}. Run the benchmarks from the root of the worktree.");
+        }
+    }
 
     public static int Run() {
         Console.WriteLine($"Design variant: {VariantAdapter.Name}, {RuntimeInformation.FrameworkDescription}, {IntPtr.Size * 8}-bit");
