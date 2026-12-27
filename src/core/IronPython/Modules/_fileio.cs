@@ -535,7 +535,7 @@ namespace IronPython.Modules {
                 """)]
             public override BigInteger write(CodeContext/*!*/ context, [NotNone] object buf) {
                 var bufferProtocol = Converter.Convert<IBufferProtocol>(buf);
-                using var buffer = bufferProtocol.GetBuffer();
+                using var buffer = bufferProtocol.GetNativeBuffer();
 
                 EnsureWritable();
                 return _streams.Write(buffer);

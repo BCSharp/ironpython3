@@ -32,9 +32,10 @@ namespace IronPython.Runtime {
         void Reverse();
         Span<byte> AsByteSpan();
         IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags);
+        IPythonNativeBuffer GetNativeBuffer(object owner, string format, BufferFlags flags);
     }
 
-    internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : struct {
+    internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : unmanaged {
         private T[] _items;
         private int _size;
         private PinnedHandle? _dataHandle;
@@ -447,63 +448,57 @@ namespace IronPython.Runtime {
         private int _bufferCount = 0;
 
         public IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags) {
+            long length = (long)_size * Unsafe.SizeOf<T>();
+            if (length > int.MaxValue) throw NativeBufferProtocolExtensions.BufferTooLarge(length);
             return new ArrayDataView(owner, format, this, flags);
         }
+
+        public IPythonNativeBuffer GetNativeBuffer(object owner, string format, BufferFlags flags)
+            => new ArrayDataView(owner, format, this, flags);
 
         internal void CheckBuffer() {
             if (_bufferCount > 0) throw PythonOps.BufferError("Existing exports of data: object cannot be re-sized");
         }
 
-        private sealed class ArrayDataView : IPythonBuffer {
-            private readonly BufferFlags _flags;
+        private sealed class ArrayDataView : ContiguousBuffer {
             private readonly ArrayData<T> _arrayData;
-            private readonly string _format;
 
-            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) {
+            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) : base(flags) {
                 Object = owner;
-                _format = format;
+                ItemFormat = format;
                 _arrayData = arrayData;
-                _flags = flags;
                 lock (_arrayData) {
                     _arrayData._bufferCount++;
                 }
             }
 
-            private bool _disposed = false;
-
-            public void Dispose() {
+            public override void Dispose() {
                 lock (_arrayData) {
-                    if (_disposed) return;
+                    if (IsDisposed) return;
                     _arrayData._bufferCount--;
-                    _disposed = true;
+                    IsDisposed = true;
                 }
             }
 
-            public object Object { get; }
+            public override object Object { get; }
 
-            public bool IsReadOnly => false;
+            public override bool IsReadOnly => false;
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
+            public override ReadOnlyNativeSpan<byte> AsReadOnlyNativeSpan() => AsNativeSpan();
 
-            public Span<byte> AsSpan() => _arrayData.AsByteSpan();
+            public override NativeSpan<byte> AsNativeSpan() => NativeSpan.AsBytes(_arrayData._items.AsSpan(0, _arrayData._size));
 
-            public MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
+            public override ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
 
-            public int Offset => 0;
+            public override Span<byte> AsSpan() => _arrayData.AsByteSpan();
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format)? _format : null;
+            public override MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
 
-            public int ItemCount => _arrayData.Count;
+            protected override string ItemFormat { get; }
 
-            public int ItemSize => Unsafe.SizeOf<T>();
+            public override nint ItemCount => _arrayData.Count;
 
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override int ItemSize => Unsafe.SizeOf<T>();
         }
     }
 }

@@ -317,12 +317,7 @@ namespace IronPython.Runtime {
             if (buffer.IsCContiguous()) {
                 return buffer.AsReadOnlySpan().ToArray();
             } else {
-                var bytes = new byte[buffer.NumBytes()];
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    bytes[i++] = b;
-                }
-                return bytes;
+                return NativeBufferExtensions.ToArray(buffer.AsNativeBuffer());
             }
         }
 
@@ -330,10 +325,7 @@ namespace IronPython.Runtime {
             if (buffer.IsCContiguous()) {
                 buffer.AsReadOnlySpan().CopyTo(dest);
             } else {
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    dest[i++] = b;
-                }
+                NativeBufferExtensions.CopyTo(buffer.AsNativeBuffer(), dest);
             }
         }
 
@@ -341,22 +333,21 @@ namespace IronPython.Runtime {
         /// Obtain the underlying array, if possible.
         /// The returned array is unsafe because it should not be written to.
         /// </summary>
-        internal static byte[]? AsUnsafeArray(this IPythonBuffer buffer) {
-            if (!buffer.IsCContiguous())
-                return null;
+        internal static byte[]? AsUnsafeArray(this IPythonBuffer buffer)
+            => buffer.IsCContiguous() ? GetUnsafeArray(buffer.Object, buffer.AsReadOnlySpan()) : null;
 
-            ReadOnlySpan<byte> bufdata = buffer.AsReadOnlySpan();
-            if (buffer.Object is Bytes b) {
+        internal static byte[]? GetUnsafeArray(object exporter, ReadOnlySpan<byte> bufdata) {
+            if (exporter is Bytes b) {
                 if (b.UnsafeByteArray.AsSpan() == bufdata)
                     return b.UnsafeByteArray;
-            } else if (buffer.Object is ByteArray ba) {
+            } else if (exporter is ByteArray ba) {
                 byte[] arrdata = ba.UnsafeByteList.Data;
                 if (arrdata.AsSpan() == bufdata)
                     return arrdata;
-            } else if (buffer.Object is Memory<byte> mem) {
+            } else if (exporter is Memory<byte> mem) {
                 if (MemoryMarshal.TryGetArray(mem, out ArraySegment<byte> seg) && seg.Array is not null && seg.Array.AsSpan() == bufdata)
                     return seg.Array;
-            } else if (buffer.Object is ReadOnlyMemory<byte> rom) {
+            } else if (exporter is ReadOnlyMemory<byte> rom) {
                 if (MemoryMarshal.TryGetArray(rom, out ArraySegment<byte> seg) && seg.Array is not null && seg.Array.AsSpan() == bufdata)
                     return seg.Array;
             }
@@ -368,16 +359,15 @@ namespace IronPython.Runtime {
         /// Obtain the underlying writable array, if possible.
         /// The returned array is unsafe because it can be longer than the buffer.
         /// </summary>
-        internal static byte[]? AsUnsafeWritableArray(this IPythonBuffer buffer) {
-            if (!buffer.IsCContiguous() || buffer.IsReadOnly)
-                return null;
+        internal static byte[]? AsUnsafeWritableArray(this IPythonBuffer buffer)
+            => buffer.IsCContiguous() && !buffer.IsReadOnly ? GetUnsafeWritableArray(buffer.Object, buffer.AsSpan()) : null;
 
-            Span<byte> bufdata = buffer.AsSpan();
-            if (buffer.Object is ByteArray ba) {
+        internal static byte[]? GetUnsafeWritableArray(object exporter, ReadOnlySpan<byte> bufdata) {
+            if (exporter is ByteArray ba) {
                 byte[] arrdata = ba.UnsafeByteList.Data;
                 if (UseSameMemory(arrdata, bufdata))
                     return arrdata;
-            } else if (buffer.Object is Memory<byte> mem) {
+            } else if (exporter is Memory<byte> mem) {
                 if (MemoryMarshal.TryGetArray(mem, out ArraySegment<byte> seg) && seg.Array is not null && UseSameMemory(seg.Array, bufdata))
                     return seg.Array;
             }
@@ -390,9 +380,12 @@ namespace IronPython.Runtime {
     }
 
     public ref struct BufferBytesEnumerator {
-        private readonly BufferEnumerator _enumerator;
+        private BufferEnumerator _enumerator;
 
         public BufferBytesEnumerator(IPythonBuffer buffer)
+            : this(buffer.AsNativeBuffer()) { }
+
+        internal BufferBytesEnumerator(IPythonNativeBuffer buffer)
             => _enumerator = new BufferEnumerator(buffer, chunkSize: 1);
 
         public byte Current => _enumerator.Current[0];
@@ -402,51 +395,39 @@ namespace IronPython.Runtime {
         public BufferBytesEnumerator GetEnumerator() => this;
     }
 
+    /// <summary>
+    /// Enumerates data in the buffer as chunks of equal size, which has to be a divisor of <see cref="IPythonBuffer.ItemSize"/>.
+    /// </summary>
     public ref struct BufferEnumerator {
         private readonly int _chunksize;
-        private readonly ReadOnlySpan<byte> _span;
-        private readonly IEnumerator<int> _offsets;
+        private BufferChunkEnumerator _runs;
+        private ReadOnlySpan<byte> _remaining; // the rest of the current contiguous run, starting with the current chunk
 
-        public BufferEnumerator(IPythonBuffer buffer, int chunkSize) {
-            if (buffer.SubOffsets != null)
-                throw new NotImplementedException("buffers with suboffsets are not supported");
+        public BufferEnumerator(IPythonBuffer buffer, int chunkSize)
+            : this(buffer.AsNativeBuffer(), chunkSize) { }
 
+        internal BufferEnumerator(IPythonNativeBuffer buffer, int chunkSize) {
             _chunksize = chunkSize;
-            _span = buffer.AsReadOnlySpan();
-            _offsets = EnumerateDimension(buffer, buffer.Offset, chunkSize, 0).GetEnumerator();
+            if (chunkSize == 0) return; // items of size 0 have no data to enumerate
+
+            int maxLength = NativeSpan.DefaultChunkLength;
+            _runs = buffer.EnumerateChunks(Math.Max(chunkSize, maxLength - maxLength % chunkSize));
         }
 
-        public ReadOnlySpan<byte> Current => _span.Slice(_offsets.Current, _chunksize);
-        public bool MoveNext() => _offsets.MoveNext();
-        public void Dispose() => _offsets.Dispose();
+        public ReadOnlySpan<byte> Current => _remaining.Slice(0, _chunksize);
+
+        public bool MoveNext() {
+            if (_remaining.Length > _chunksize) {
+                _remaining = _remaining.Slice(_chunksize);
+                return true;
+            }
+            if (!_runs.MoveNext()) return false;
+            _remaining = _runs.Current;
+            return true;
+        }
+
+        public void Dispose() { }
 
         public BufferEnumerator GetEnumerator() => this;
-
-        private static IEnumerable<int> EnumerateDimension(IPythonBuffer buffer, int ofs, int step, int dim) {
-            IReadOnlyList<int>? shape = buffer.Shape;
-            IReadOnlyList<int>? strides = buffer.Strides;
-
-            if (shape == null || strides == null) {
-                // simple C-contiguous case
-                Debug.Assert(buffer.Offset == 0);
-                int len = buffer.NumBytes();
-                for (int i = 0; i < len; i += step) {
-                    yield return i;
-                }
-            } else if (dim >= shape.Count) {
-                // iterate individual element (scalar)
-                for (int i = 0; i < buffer.ItemSize; i += step) {
-                    yield return ofs + i;
-                }
-            } else {
-                for (int i = 0; i < shape[dim]; i++) {
-                    // iterate all bytes from a subdimension
-                    foreach (int j in EnumerateDimension(buffer, ofs, step, dim + 1)) {
-                        yield return j;
-                    }
-                    ofs += strides[dim];
-                }
-            }
-        }
     }
 }

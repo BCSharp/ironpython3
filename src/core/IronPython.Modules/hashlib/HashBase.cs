@@ -5,6 +5,7 @@
 #nullable enable
 
 using System;
+using System.Buffers;
 
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
@@ -72,15 +73,28 @@ namespace IronPython.Modules {
 
     internal static class HashHelpers {
         internal static void Update(IDigest digest, IBufferProtocol data) {
-            using var buffer = data.GetBuffer();
+            using var buffer = data.GetNativeBuffer();
 #if NET
-            if (buffer.IsCContiguous()) {
-                digest.BlockUpdate(buffer.AsReadOnlySpan());
+            foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks()) {
+                digest.BlockUpdate(chunk);
+            }
+#else
+            byte[]? bytes = buffer.AsUnsafeArray();
+            if (bytes is not null) {
+                digest.BlockUpdate(bytes, 0, bytes.Length);
                 return;
             }
+
+            bytes = ArrayPool<byte>.Shared.Rent(0x10000); // 64 KiB
+            try {
+                foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks(bytes.Length)) {
+                    chunk.CopyTo(bytes);
+                    digest.BlockUpdate(bytes, 0, chunk.Length);
+                }
+            } finally {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
 #endif
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.ToArray();
-            digest.BlockUpdate(bytes, 0, bytes.Length);
         }
 
         internal static Exception CannotPickleError(string name) => PythonOps.TypeError($"can't pickle {name} objects");

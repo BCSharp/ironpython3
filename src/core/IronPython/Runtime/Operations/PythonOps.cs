@@ -1351,7 +1351,7 @@ namespace IronPython.Runtime.Operations {
             return (int)((step > 0 ? ((long)stop - start + step - 1) : ((long)stop - start + step + 1)) / step);
         }
 
-        private static long GetSliceCount(long start, long stop, long step) {
+        internal static long GetSliceCount(long start, long stop, long step) {
             // ostep can be close long.MaxValue or long.MinValue so unconditional (ostop - ostart + ostep) could overflow
             return step > 0 ? (stop <= start ? 0 : step >= (stop - start) ? 1 : checked(stop - start + step - 1) / step)
                              : (stop >= start ? 0 : step <= (stop - start) ? 1 : checked(stop - start + step + 1) / step);
@@ -1521,6 +1521,11 @@ namespace IronPython.Runtime.Operations {
             }
             res = v;
             return true;
+        }
+
+        internal static bool TryFixIndex(long v, long len, out long res) {
+            res = v < 0 ? v + len : v;
+            return 0 <= res && res < len;
         }
 
         public static void InitializeForFinalization(CodeContext/*!*/ context, object newObject) {
