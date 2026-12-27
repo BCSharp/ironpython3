@@ -35,6 +35,8 @@ internal static class VariantAdapter {
     /// </summary>
     public const bool SupportsLargeMemoryView = true;
 
+    private const int MaxChunkLength = 1 << 30;
+
     /// <summary>
     ///   Obtains a simple buffer, reads its length in bytes, and releases it.
     /// </summary>
@@ -65,9 +67,10 @@ internal static class VariantAdapter {
     /// </summary>
     public static ulong Sum(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer();
+        nint length = buffer.MemoryLength;
         ulong sum = 0;
-        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
-            sum += Kernels.Sum(chunk);
+        for (nint offset = 0; offset < length; offset += MaxChunkLength) {
+            sum += Kernels.Sum(buffer.AsReadOnlySpan(offset, (int)Math.Min(MaxChunkLength, length - offset)));
         }
         return sum;
     }
@@ -88,13 +91,11 @@ internal static class VariantAdapter {
     ///   Overwrites contiguous writable data of any size.
     /// </summary>
     public static void Fill(IBufferProtocol obj, byte value) {
-        const int maxChunkLength = 1 << 30;
-
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.Writable);
         nint length = buffer.MemoryLength;
         // Not buffer.AsTensorSpan().Fill(value), which sets the elements one by one.
-        for (nint offset = 0; offset < length; offset += maxChunkLength) {
-            buffer.AsSpan(offset, (int)Math.Min(maxChunkLength, length - offset)).Fill(value);
+        for (nint offset = 0; offset < length; offset += MaxChunkLength) {
+            buffer.AsSpan(offset, (int)Math.Min(MaxChunkLength, length - offset)).Fill(value);
         }
     }
 }
