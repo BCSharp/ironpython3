@@ -1,0 +1,88 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the Apache 2.0 License.
+// See the LICENSE file in the project root for more information.
+
+using System;
+
+using IronPython.Runtime;
+
+namespace IronPython.Benchmarks;
+
+/// <summary>
+///   Verifies that <see cref="VariantAdapter"/> and <see cref="NativeBlock"/> compute correct results,
+///   so that all design variants are known to do the same work.
+/// </summary>
+internal static class SelfCheck {
+    private static int _failures;
+
+    public static int Run() {
+        Console.WriteLine($"Design variant: {VariantAdapter.Name}");
+
+        byte[] data = new byte[1024];
+        for (int i = 0; i < data.Length; i++) data[i] = (byte)i;
+
+        foreach (string name in new[] { "bytes16", "bytes1K", "bytearray16", "memoryview16" }) {
+            ReadOnlySpan<byte> expected = data.AsSpan(0, name.EndsWith("1K", StringComparison.Ordinal) ? 1024 : 16);
+            IBufferProtocol obj = Exporters.Create(name);
+            Check(name, "AcquireRelease", VariantAdapter.AcquireRelease(obj), expected.Length);
+            Check(name, "SumSmall", VariantAdapter.SumSmall(obj), Kernels.Sum(expected));
+            Check(name, "Sum", VariantAdapter.Sum(obj), Kernels.Sum(expected));
+            Check(name, "ReadInt32", VariantAdapter.ReadInt32(obj, 8), BitConverter.ToInt32(data, 8));
+            Check(name, "SumStrided", VariantAdapter.SumStrided(obj), Kernels.SumBytes(expected));
+        }
+
+        ulong even = 0, rows = 0;
+        for (int i = 0; i < 1024; i += 2) even += data[i];
+        for (int i = 0; i < 1024; i++) if (i / 64 % 2 == 0) rows += data[i];
+        Check("step2", "SumStrided", VariantAdapter.SumStrided(Exporters.Create("step2")), even);
+        Check("reversed", "SumStrided", VariantAdapter.SumStrided(Exporters.Create("reversed")), Kernels.SumBytes(data.AsSpan(0, 512)));
+        Check("rows", "SumStrided", VariantAdapter.SumStrided(Exporters.Create("rows")), rows);
+
+        var array = Exporters.NewByteArray(new byte[16]);
+        VariantAdapter.Fill(array, 3);
+        Check("bytearray16", "Fill", VariantAdapter.SumStrided(array), 48UL);
+        array.append(1); // throws BufferError if a buffer has not been released
+        CheckThrows("bytes16", "Fill", () => VariantAdapter.Fill(Exporters.Create("bytes16"), 1));
+
+        CheckNative(16);
+        if (VariantAdapter.SupportsLarge) CheckNative(Exporters.LargeSize);
+
+        Console.WriteLine(_failures == 0 ? "All checks passed" : $"{_failures} check(s) failed");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    private static void CheckNative(long size) {
+        string name = $"native {size}";
+        using var block = new NativeBlock((nint)size); // Dispose throws if a buffer has not been released
+        VariantAdapter.Fill(block, 1);
+        Check(name, "AcquireRelease", VariantAdapter.AcquireRelease(block), size);
+        Check(name, "Sum", VariantAdapter.Sum(block), unchecked((ulong)(size / 8) * 0x0101010101010101));
+        Check(name, "ReadInt32", VariantAdapter.ReadInt32(block, size - 4), 0x01010101);
+        CheckThrows(name, "ReadInt32 past the end", () => VariantAdapter.ReadInt32(block, size - 3));
+        if (size > int.MaxValue) {
+            CheckThrows(name, "SumSmall", () => VariantAdapter.SumSmall(block));
+        } else {
+            Check(name, "SumSmall", VariantAdapter.SumSmall(block), VariantAdapter.Sum(block));
+        }
+        if (size <= int.MaxValue || VariantAdapter.SupportsLargeMemoryView) {
+            using IDisposable view = new MemoryView(block);
+            Check(name, "memoryview", VariantAdapter.AcquireRelease((IBufferProtocol)view), size);
+        }
+    }
+
+    private static void Check<T>(string exporter, string operation, T actual, T expected) where T : IEquatable<T> {
+        if (actual.Equals(expected)) return;
+        _failures++;
+        Console.WriteLine($"FAILED {operation}({exporter}): {actual} instead of {expected}");
+    }
+
+    private static void CheckThrows(string exporter, string operation, Action action) {
+        try {
+            action();
+        } catch (Exception) {
+            return;
+        }
+        _failures++;
+        Console.WriteLine($"FAILED {operation}({exporter}): did not throw");
+    }
+}
