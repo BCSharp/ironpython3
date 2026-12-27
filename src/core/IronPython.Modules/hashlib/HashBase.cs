@@ -72,7 +72,12 @@ namespace IronPython.Modules {
 
     internal static class HashHelpers {
         internal static void Update(IDigest digest, IBufferProtocol data) {
-            using var buffer = data.GetBuffer();
+            foreach (IPythonBuffer chunk in data.EnumerateBufferChunks()) {
+                Update(digest, chunk);
+            }
+        }
+
+        private static void Update(IDigest digest, IPythonBuffer buffer) {
 #if NET
             if (buffer.IsCContiguous()) {
                 digest.BlockUpdate(buffer.AsReadOnlySpan());

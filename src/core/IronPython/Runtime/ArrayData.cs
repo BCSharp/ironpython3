@@ -31,7 +31,9 @@ namespace IronPython.Runtime {
         new bool Remove(object? item);
         void Reverse();
         Span<byte> AsByteSpan();
+        nint ByteLength { get; }
         IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags);
+        IPythonBuffer GetBuffer(object owner, BufferFlags flags, nint start, int count);
     }
 
     internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : struct {
@@ -426,6 +428,11 @@ namespace IronPython.Runtime {
         public Span<byte> AsByteSpan()
             => MemoryMarshal.AsBytes(_items.AsSpan(0, _size));
 
+        private Span<byte> AsByteSpan(nint start, int count)
+            => _items.AsSpan(0, _size).AsByteSpan(start, count);
+
+        public nint ByteLength => (nint)_size * Unsafe.SizeOf<T>();
+
         private static bool TryConvert([NotNullWhen(true)]object? value, out T result) {
             if (value is null) {
                 result = default;
@@ -450,28 +457,27 @@ namespace IronPython.Runtime {
             return new ArrayDataView(owner, format, this, flags);
         }
 
+        /// <summary>
+        /// Exports a range of bytes. Needed only by exporters whose data may be larger than 2 GB.
+        /// </summary>
+        public IPythonBuffer GetBuffer(object owner, BufferFlags flags, nint start, int count) {
+            return new ArrayDataRangeView(owner, this, flags, start, count);
+        }
+
         internal void CheckBuffer() {
             if (_bufferCount > 0) throw PythonOps.BufferError("Existing exports of data: object cannot be re-sized");
         }
 
-        private sealed class ArrayDataView : IPythonBuffer {
-            private readonly BufferFlags _flags;
-            private readonly ArrayData<T> _arrayData;
-            private readonly string _format;
-
-            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) {
-                Object = owner;
-                _format = format;
-                _arrayData = arrayData;
-                _flags = flags;
-                lock (_arrayData) {
-                    _arrayData._bufferCount++;
-                }
-            }
-
+        private abstract class ArrayDataViewBase : ContiguousBuffer {
+            protected readonly ArrayData<T> _arrayData;
             private bool _disposed = false;
 
-            public void Dispose() {
+            protected ArrayDataViewBase(object owner, ArrayData<T> arrayData, BufferFlags flags) : base(flags) {
+                Object = owner;
+                _arrayData = arrayData;
+            }
+
+            public override void Dispose() {
                 lock (_arrayData) {
                     if (_disposed) return;
                     _arrayData._bufferCount--;
@@ -479,31 +485,56 @@ namespace IronPython.Runtime {
                 }
             }
 
-            public object Object { get; }
+            public override object Object { get; }
 
-            public bool IsReadOnly => false;
+            public override bool IsReadOnly => false;
+        }
 
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
+        private sealed class ArrayDataView : ArrayDataViewBase {
+            private readonly string _format;
 
-            public Span<byte> AsSpan() => _arrayData.AsByteSpan();
+            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) : base(owner, arrayData, flags) {
+                _format = format;
+                lock (_arrayData) {
+                    if (_arrayData.ByteLength > int.MaxValue) {
+                        throw PythonOps.OverflowError("{0} is too large to be exported as a single buffer", PythonOps.GetPythonTypeName(owner));
+                    }
+                    _arrayData._bufferCount++;
+                }
+            }
 
-            public MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
+            public override ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
 
-            public int Offset => 0;
+            public override Span<byte> AsSpan() => _arrayData.AsByteSpan();
 
-            public string? Format => _flags.HasFlag(BufferFlags.Format)? _format : null;
+            public override MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
 
-            public int ItemCount => _arrayData.Count;
+            protected override string ItemFormat => _format;
 
-            public int ItemSize => Unsafe.SizeOf<T>();
+            public override int ItemCount => _arrayData.Count;
 
-            public int NumOfDims => 1;
+            public override int ItemSize => Unsafe.SizeOf<T>();
+        }
 
-            public IReadOnlyList<int>? Shape => null;
+        private sealed class ArrayDataRangeView : ArrayDataViewBase {
+            private readonly nint _start;
 
-            public IReadOnlyList<int>? Strides => null;
+            public ArrayDataRangeView(object owner, ArrayData<T> arrayData, BufferFlags flags, nint start, int count) : base(owner, arrayData, flags) {
+                _start = start;
+                ItemCount = count;
+                lock (_arrayData) {
+                    _arrayData.AsByteSpan(start, count); // checks the range
+                    _arrayData._bufferCount++;
+                }
+            }
 
-            public IReadOnlyList<int>? SubOffsets => null;
+            public override ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan(_start, ItemCount);
+
+            public override Span<byte> AsSpan() => _arrayData.AsByteSpan(_start, ItemCount);
+
+            public override MemoryHandle Pin() => _arrayData._items.AsMemory().Pin().AddOffset(_start);
+
+            public override int ItemCount { get; }
         }
     }
 }

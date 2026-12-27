@@ -4,12 +4,10 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 using IronPython.Runtime;
-using IronPython.Runtime.Exceptions;
 
 namespace IronPython.Benchmarks;
 
@@ -20,7 +18,7 @@ namespace IronPython.Benchmarks;
 /// <remarks>
 ///   The memory must not be freed while there are extant buffers.
 /// </remarks>
-public sealed unsafe class NativeBlock : IBufferProtocol, IDisposable {
+public sealed unsafe class NativeBlock : IRangeBufferProtocol, IDisposable {
     private byte* _pointer;
     private readonly nint _length;
     private int _exports;
@@ -36,42 +34,39 @@ public sealed unsafe class NativeBlock : IBufferProtocol, IDisposable {
         _pointer = null;
     }
 
-    public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
-        if (_length > int.MaxValue) {
-            return throwOnError ? throw new BufferException("Object is too large") : null;
-        }
-        return new View(this, flags);
+    public nint ByteLength => _length;
+
+    public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError)
+        => GetBuffer(flags, 0, checked((int)_length), throwOnError);
+
+    public IPythonBuffer? GetBuffer(BufferFlags flags, nint start, int count, bool throwOnError) {
+        if (start < 0 || count < 0 || start > _length - count) throw new ArgumentOutOfRangeException(nameof(start));
+        return new View(this, flags, start, count);
     }
 
-    private sealed class View : IPythonBuffer {
+    private sealed class View : ContiguousBuffer {
         private NativeBlock? _block;
-        private readonly BufferFlags _flags;
+        private readonly nint _start;
 
-        public View(NativeBlock block, BufferFlags flags) {
+        public View(NativeBlock block, BufferFlags flags, nint start, int count) : base(flags) {
             _block = block;
-            _flags = flags;
+            _start = start;
+            ItemCount = count;
             Interlocked.Increment(ref block._exports);
         }
 
-        public void Dispose() {
+        public override void Dispose() {
             NativeBlock? block = Interlocked.Exchange(ref _block, null);
             if (block is not null) Interlocked.Decrement(ref block._exports);
         }
 
         private NativeBlock Block => _block ?? throw new ObjectDisposedException(nameof(View));
 
-        public object Object => Block;
-        public bool IsReadOnly => false;
-        public ReadOnlySpan<byte> AsReadOnlySpan() => new(Block._pointer, (int)Block._length);
-        public Span<byte> AsSpan() => new(Block._pointer, (int)Block._length);
-        public MemoryHandle Pin() => new(Block._pointer);
-        public int Offset => 0;
-        public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-        public int ItemCount => (int)Block._length;
-        public int ItemSize => 1;
-        public int NumOfDims => 1;
-        public IReadOnlyList<int>? Shape => null;
-        public IReadOnlyList<int>? Strides => null;
-        public IReadOnlyList<int>? SubOffsets => null;
+        public override object Object => Block;
+        public override bool IsReadOnly => false;
+        public override int ItemCount { get; }
+        public override ReadOnlySpan<byte> AsReadOnlySpan() => AsSpan();
+        public override Span<byte> AsSpan() => new(Block._pointer + _start, ItemCount);
+        public override MemoryHandle Pin() => new(Block._pointer + _start);
     }
 }

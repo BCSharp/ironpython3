@@ -148,6 +148,30 @@ class StructTest(unittest.TestCase):
             mutable.append(3)
         self.assertEqual(list(it), [(1,), (2,)])
 
+    def test_iter_unpack_releases_buffer(self):
+        mutable = bytearray(b"\0\0\0")
+        self.assertRaises(struct.error, struct.iter_unpack, "h", mutable)
+        mutable.append(1) # not locked by the failure
+
+        it = struct.iter_unpack("h", mutable)
+        self.assertRaises(BufferError, mutable.append, 2)
+        next(it), next(it)
+        self.assertRaises(StopIteration, next, it)
+        mutable.append(2) # released, although the iterator is still referenced
+
+        # iteration can be resumed
+        for data in (mutable, array.array("B", mutable), memoryview(mutable)):
+            it = struct.iter_unpack("B", data)
+            for item in it:
+                break
+            self.assertEqual(list(it), [(0,), (0,), (1,), (2,)])
+
+    def test_offset_over_2GB(self):
+        for data in (b"abc", bytearray(b"abc"), memoryview(b"abc"), array.array("B", b"abc")):
+            for offset in (2**31, 2**32, -2**31 - 1, -2**32):
+                self.assertRaises(struct.error, struct.unpack_from, "B", data, offset)
+                if not isinstance(data, bytes) and not isinstance(data, memoryview):
+                    self.assertRaises(struct.error, struct.pack_into, "B", data, offset, 1)
 
     def test_sizes(self):
         # test sizes of standard struct types

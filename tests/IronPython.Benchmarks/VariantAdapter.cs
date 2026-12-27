@@ -23,12 +23,12 @@ namespace IronPython.Benchmarks;
 /// </para>
 /// </remarks>
 internal static class VariantAdapter {
-    public const string Name = "baseline";
+    public const string Name = "subrange";
 
     /// <summary>
     ///   Whether buffers over 2 GB are supported by <see cref="ReadInt32"/> and <see cref="Sum"/>.
     /// </summary>
-    public const bool SupportsLarge = false;
+    public const bool SupportsLarge = true;
 
     /// <summary>
     ///   Whether a memoryview over the whole of an object larger than 2 GB is supported.
@@ -39,8 +39,11 @@ internal static class VariantAdapter {
     ///   Obtains a simple buffer, reads its length in bytes, and releases it.
     /// </summary>
     public static long AcquireRelease(IBufferProtocol obj) {
-        using IPythonBuffer buffer = obj.GetBuffer();
-        return buffer.NumBytes();
+        long length = 0;
+        foreach (IPythonBuffer chunk in obj.EnumerateBufferChunks()) {
+            length += chunk.NumBytes();
+        }
+        return length;
     }
 
     /// <summary>
@@ -56,16 +59,20 @@ internal static class VariantAdapter {
     ///   Reads a value at the given offset: a consumer that needs random access to data of any size.
     /// </summary>
     public static int ReadInt32(IBufferProtocol obj, long offset) {
-        using IPythonBuffer buffer = obj.GetBuffer();
-        return MemoryMarshal.Read<int>(buffer.AsReadOnlySpan().Slice(checked((int)offset)));
+        using BufferRange range = obj.GetBufferRange(offset, sizeof(int))
+            ?? throw new ArgumentOutOfRangeException(nameof(offset));
+        return MemoryMarshal.Read<int>(range.AsReadOnlySpan());
     }
 
     /// <summary>
     ///   Processes contiguous data of any size, in as many pieces as necessary: a streaming consumer.
     /// </summary>
     public static ulong Sum(IBufferProtocol obj) {
-        using IPythonBuffer buffer = obj.GetBuffer();
-        return Kernels.Sum(buffer.AsReadOnlySpan());
+        ulong sum = 0;
+        foreach (IPythonBuffer chunk in obj.EnumerateBufferChunks()) {
+            sum += Kernels.Sum(chunk.AsReadOnlySpan());
+        }
+        return sum;
     }
 
     /// <summary>
@@ -74,9 +81,8 @@ internal static class VariantAdapter {
     public static ulong SumStrided(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.StridedRO);
         ulong sum = 0;
-        using BufferEnumerator items = buffer.EnumerateItemData();
-        while (items.MoveNext()) {
-            sum += Kernels.SumBytes(items.Current);
+        foreach (ReadOnlySpan<byte> run in buffer.EnumerateRuns()) {
+            sum += Kernels.SumBytes(run);
         }
         return sum;
     }
@@ -85,7 +91,8 @@ internal static class VariantAdapter {
     ///   Overwrites contiguous writable data of any size.
     /// </summary>
     public static void Fill(IBufferProtocol obj, byte value) {
-        using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.Writable);
-        buffer.AsSpan().Fill(value);
+        foreach (IPythonBuffer chunk in obj.EnumerateBufferChunks(writable: true)) {
+            chunk.AsSpan().Fill(value);
+        }
     }
 }

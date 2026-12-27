@@ -135,7 +135,7 @@ namespace IronPython.Modules {
                 if (_disposed) throw new ObjectDisposedException(GetType().Name);
                 _ = MemHolder; // check if fully initialized
                 Interlocked.Increment(ref _numExports);
-                return new CDataView(this);
+                return new CDataView(this, flags);
             }
 
             // May be executed concurremtly with Dispose(), GetBuffer(), or another ReleaseBuffer()
@@ -168,45 +168,39 @@ namespace IronPython.Modules {
             public virtual IReadOnlyList<int>? Shape => null;
 
 
-            private sealed class CDataView : IPythonBuffer {
+            private sealed class CDataView : ContiguousBuffer {
                 private CData? _cdata;
                 private CData CData => _cdata ?? throw new ObjectDisposedException(nameof(CDataView));
 
-                internal CDataView(CData cdata) => _cdata = cdata;
+                internal CDataView(CData cdata, BufferFlags flags) : base(flags) => _cdata = cdata;
 
-                public void Dispose() {
+                public override void Dispose() {
                     CData? cdata = Interlocked.Exchange(ref _cdata, null);
                     cdata?.ReleaseBuffer();
                 }
 
-                public object Object => CData;
+                public override object Object => CData;
 
-                unsafe ReadOnlySpan<byte> IPythonBuffer.AsReadOnlySpan()
+                public override unsafe ReadOnlySpan<byte> AsReadOnlySpan()
                     => new Span<byte>(CData.MemHolder.UnsafeAddress.ToPointer(), CData.MemHolder.Size);
 
-                unsafe Span<byte> IPythonBuffer.AsSpan()
+                public override unsafe Span<byte> AsSpan()
                     => new Span<byte>(CData.MemHolder.UnsafeAddress.ToPointer(), CData.MemHolder.Size);
 
-                unsafe MemoryHandle IPythonBuffer.Pin()
+                public override unsafe MemoryHandle Pin()
                     => new MemoryHandle(CData.MemHolder.UnsafeAddress.ToPointer());
 
-                public int Offset => 0;
+                public override int ItemCount => CData.ItemCount;
 
-                public int ItemCount => CData.ItemCount;
+                protected override string ItemFormat => CData.NativeType.TypeFormat;
 
-                public string Format => CData.NativeType.TypeFormat;
+                public override int ItemSize => CData.ItemSize;
 
-                public int ItemSize => CData.ItemSize;
+                public override int NumOfDims => Shape?.Count ?? (ItemCount > 1 ? 1 : 0);
 
-                public int NumOfDims => Shape?.Count ?? (ItemCount > 1 ? 1 : 0);
+                public override bool IsReadOnly => false;
 
-                public bool IsReadOnly => false;
-
-                public IReadOnlyList<int>? Shape => CData.Shape;
-
-                IReadOnlyList<int>? IPythonBuffer.Strides => null;
-
-                IReadOnlyList<int>? IPythonBuffer.SubOffsets => null;
+                public override IReadOnlyList<int>? Shape => CData.Shape;
             }
 
             #endregion

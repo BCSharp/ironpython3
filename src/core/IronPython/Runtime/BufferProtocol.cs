@@ -31,6 +31,9 @@ namespace IronPython.Runtime {
         /// <returns>
         /// An instance of <see cref="IPythonBuffer"/> if the requested buffer type is supported, or null if not.
         /// </returns>
+        /// <exception cref="OverflowException">
+        /// The data is larger than 2 GB. Such data can be exported only in parts; see <see cref="IRangeBufferProtocol"/>.
+        /// </exception>
         IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError);
     }
 
@@ -291,13 +294,23 @@ namespace IronPython.Runtime {
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.len"/>
         public static int NumBytes(this IPythonBuffer buffer)
-            => buffer.ItemCount * buffer.ItemSize;
+            => checked(buffer.ItemCount * buffer.ItemSize);
 
         public static BufferBytesEnumerator EnumerateBytes(this IPythonBuffer buffer)
             => new BufferBytesEnumerator(buffer);
 
         public static BufferEnumerator EnumerateItemData(this IPythonBuffer buffer)
             => new BufferEnumerator(buffer, chunkSize: buffer.ItemSize);
+
+        /// <summary>
+        /// Enumerates the data, which may be not contiguous, as a sequence of contiguous runs of bytes.
+        /// </summary>
+        /// <remarks>
+        /// The runs are in the logical order of items, and each is as long as possible.
+        /// In particular, if the buffer is contiguous, there is only one run, or none if the buffer is empty.
+        /// </remarks>
+        public static BufferRunEnumerator EnumerateRuns(this IPythonBuffer buffer)
+            => new BufferRunEnumerator(buffer);
 
         /// <summary>
         /// Checks if the data in buffer uses a contiguous memory block. If the buffer uses more than one dimension,
@@ -318,10 +331,7 @@ namespace IronPython.Runtime {
                 return buffer.AsReadOnlySpan().ToArray();
             } else {
                 var bytes = new byte[buffer.NumBytes()];
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    bytes[i++] = b;
-                }
+                buffer.CopyTo(bytes);
                 return bytes;
             }
         }
@@ -330,9 +340,13 @@ namespace IronPython.Runtime {
             if (buffer.IsCContiguous()) {
                 buffer.AsReadOnlySpan().CopyTo(dest);
             } else {
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    dest[i++] = b;
+                foreach (ReadOnlySpan<byte> run in buffer.EnumerateRuns()) {
+                    if (run.Length == 1) {
+                        dest[0] = run[0]; // common in strided buffers and faster than a call to CopyTo
+                    } else {
+                        run.CopyTo(dest);
+                    }
+                    dest = dest.Slice(run.Length);
                 }
             }
         }
@@ -390,7 +404,7 @@ namespace IronPython.Runtime {
     }
 
     public ref struct BufferBytesEnumerator {
-        private readonly BufferEnumerator _enumerator;
+        private BufferEnumerator _enumerator;
 
         public BufferBytesEnumerator(IPythonBuffer buffer)
             => _enumerator = new BufferEnumerator(buffer, chunkSize: 1);
@@ -404,49 +418,128 @@ namespace IronPython.Runtime {
 
     public ref struct BufferEnumerator {
         private readonly int _chunksize;
-        private readonly ReadOnlySpan<byte> _span;
-        private readonly IEnumerator<int> _offsets;
+        private BufferRunEnumerator _runs;
+        private ReadOnlySpan<byte> _run;
+        private int _position; // of the current chunk in the current run
 
         public BufferEnumerator(IPythonBuffer buffer, int chunkSize) {
+            _chunksize = chunkSize;
+            _runs = new BufferRunEnumerator(buffer);
+            _run = default;
+            _position = 0;
+        }
+
+        public ReadOnlySpan<byte> Current => _run.Slice(_position, _chunksize);
+
+        public bool MoveNext() {
+            _position += _chunksize;
+            if (_position < _run.Length) return true;
+
+            if (!_runs.MoveNext()) return false;
+            _run = _runs.Current;
+            _position = 0;
+            return true;
+        }
+
+        public void Dispose() { }
+
+        public BufferEnumerator GetEnumerator() => this;
+    }
+
+    /// <summary>
+    /// Enumerator returned by <see cref="PythonBufferExtensions.EnumerateRuns"/>.
+    /// </summary>
+    public ref struct BufferRunEnumerator {
+        private readonly ReadOnlySpan<byte> _span;
+        private readonly int _runLength;
+        private int _offset;    // of the current run
+        private int _remaining; // number of runs left in the current row
+
+        // A row consists of runs along the last of the dimensions that are not contiguous.
+        private readonly int _rowLength;
+        private readonly int _stride;
+
+        // Used only if there are more such dimensions.
+        private readonly IReadOnlyList<int>? _shape;
+        private readonly IReadOnlyList<int>? _strides;
+        private int[]? _rowIndex; // index of the current row in all dimensions but the last; null if there are no more rows
+        private int _rowOffset;
+
+        internal BufferRunEnumerator(IPythonBuffer buffer) {
             if (buffer.SubOffsets != null)
                 throw new NotImplementedException("buffers with suboffsets are not supported");
 
-            _chunksize = chunkSize;
             _span = buffer.AsReadOnlySpan();
-            _offsets = EnumerateDimension(buffer, buffer.Offset, chunkSize, 0).GetEnumerator();
-        }
+            _stride = 0;
+            _shape = _strides = null;
+            _rowIndex = null;
 
-        public ReadOnlySpan<byte> Current => _span.Slice(_offsets.Current, _chunksize);
-        public bool MoveNext() => _offsets.MoveNext();
-        public void Dispose() => _offsets.Dispose();
-
-        public BufferEnumerator GetEnumerator() => this;
-
-        private static IEnumerable<int> EnumerateDimension(IPythonBuffer buffer, int ofs, int step, int dim) {
             IReadOnlyList<int>? shape = buffer.Shape;
             IReadOnlyList<int>? strides = buffer.Strides;
 
+            _rowLength = 1;
             if (shape == null || strides == null) {
                 // simple C-contiguous case
                 Debug.Assert(buffer.Offset == 0);
-                int len = buffer.NumBytes();
-                for (int i = 0; i < len; i += step) {
-                    yield return i;
-                }
-            } else if (dim >= shape.Count) {
-                // iterate individual element (scalar)
-                for (int i = 0; i < buffer.ItemSize; i += step) {
-                    yield return ofs + i;
-                }
+                _runLength = buffer.NumBytes();
             } else {
-                for (int i = 0; i < shape[dim]; i++) {
-                    // iterate all bytes from a subdimension
-                    foreach (int j in EnumerateDimension(buffer, ofs, step, dim + 1)) {
-                        yield return j;
-                    }
-                    ofs += strides[dim];
+                // merge items with all innermost dimensions that have no gaps
+                int dim = shape.Count;
+                _runLength = buffer.ItemSize;
+                while (dim > 0 && (strides[dim - 1] == _runLength || shape[dim - 1] == 1)) {
+                    _runLength *= shape[--dim];
+                }
+                if (dim > 0) {
+                    _rowLength = shape[dim - 1];
+                    _stride = strides[dim - 1];
+                }
+                if (dim > 1) {
+                    _shape = shape;
+                    _strides = strides;
+                    _rowIndex = new int[dim - 1];
                 }
             }
+
+            _rowOffset = buffer.Offset;
+            _offset = unchecked(_rowOffset - _stride);
+            _remaining = _rowLength;
+
+            if (buffer.ItemCount == 0 || buffer.ItemSize == 0) {
+                _remaining = 0;
+                _rowIndex = null;
+            }
         }
+
+        public readonly ReadOnlySpan<byte> Current => _span.Slice(_offset, _runLength);
+
+        public bool MoveNext() {
+            if (_remaining > 0) {
+                _remaining--;
+                _offset = unchecked(_offset + _stride);
+                return true;
+            }
+            return _rowIndex != null && MoveToNextRow(_rowIndex);
+        }
+
+        private bool MoveToNextRow(int[] rowIndex) {
+            // set together with _rowIndex in the constructor
+            IReadOnlyList<int> shape = _shape!, strides = _strides!;
+
+            for (int dim = rowIndex.Length - 1; dim >= 0; dim--) {
+                if (++rowIndex[dim] < shape[dim]) {
+                    _rowOffset += strides[dim];
+                    _offset = _rowOffset;
+                    _remaining = _rowLength - 1;
+                    return true;
+                }
+                // back to the beginning of this dimension
+                _rowOffset -= (rowIndex[dim] - 1) * strides[dim];
+                rowIndex[dim] = 0;
+            }
+            _rowIndex = null;
+            return false;
+        }
+
+        public readonly BufferRunEnumerator GetEnumerator() => this;
     }
 }

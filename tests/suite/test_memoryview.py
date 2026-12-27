@@ -709,5 +709,25 @@ class CastTests(unittest.TestCase):
         memoryview(bytearray(b'')).cast('b')
         self.assertRaises(TypeError, memoryview(b'').cast, 'b', object()) # fails with any 2nd argument
 
+    def test_equality_strided(self):
+        data = bytes(range(64))
+        mv = memoryview(data)
+        for view in (mv[::2], mv[::-1], mv.cast('H')[::3], mv.cast('B', (8, 8))[::2], mv.cast('B', (4, 4, 4))[::-1]):
+            contiguous = memoryview(view.tobytes()).cast('B').cast(view.format, view.shape)
+            self.assertTrue(view == contiguous)
+            self.assertTrue(contiguous == view)
+            self.assertTrue(view == view[:])
+            different = bytearray(view.tobytes())
+            different[-1] ^= 1
+            different = memoryview(different).cast(view.format, view.shape)
+            self.assertFalse(view == different)
+            self.assertFalse(different == view)
+
+    def test_equality_releases_buffer(self):
+        mutable = bytearray(b'abc')
+        self.assertTrue(memoryview(b'abc') == mutable)
+        self.assertFalse(memoryview(b'abc') != mutable)
+        mutable.append(1) # not locked by the comparison
+
 
 run_test(__name__)

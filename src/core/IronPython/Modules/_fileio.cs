@@ -535,10 +535,12 @@ namespace IronPython.Modules {
                 """)]
             public override BigInteger write(CodeContext/*!*/ context, [NotNone] object buf) {
                 var bufferProtocol = Converter.Convert<IBufferProtocol>(buf);
-                using var buffer = bufferProtocol.GetBuffer();
-
-                EnsureWritable();
-                return _streams.Write(buffer);
+                long count = 0;
+                foreach (IPythonBuffer chunk in bufferProtocol.EnumerateBufferChunks()) {
+                    EnsureWritable();
+                    count += _streams.Write(chunk);
+                }
+                return count;
             }
 
             #endregion

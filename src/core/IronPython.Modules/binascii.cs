@@ -392,8 +392,10 @@ both encoded.  When quotetabs is set, space and tabs are encoded.")]
         [Documentation("crc32(data[, crc]) -> string\n\nComputes a CRC (Cyclic Redundancy Check) checksum of data.")]
         public static object crc32([NotNone] IBufferProtocol data, uint crc = 0) {
             // TODO: [PythonIndex(overflow=mask)] uint crc = 0
-            using var buffer = data.GetBuffer();
-            var res = crc32(buffer.AsReadOnlySpan(), crc);
+            var res = crc;
+            foreach (IPythonBuffer chunk in data.EnumerateBufferChunks()) {
+                res = crc32(chunk.AsReadOnlySpan(), res);
+            }
             if (res <= int.MaxValue) return (int)res;
             return (BigInteger)res;
         }

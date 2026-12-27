@@ -52,52 +52,58 @@ namespace IronPython.Runtime {
             // Hence the request is for BufferFlags.RecordsRO
             _flags = BufferFlags.RecordsRO;
             _buffer = @object.GetBuffer(_flags);
-            // doublecheck that we don't have to deal with suboffsets
-            if (_buffer.SubOffsets != null)
-                throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
+            try {
+                // doublecheck that we don't have to deal with suboffsets
+                if (_buffer.SubOffsets != null)
+                    throw PythonOps.NotImplementedError("memoryview: indirect buffers are not supported");
 
-            ReadOnlySpan<byte> memblock = _buffer.AsReadOnlySpan();
+                ReadOnlySpan<byte> memblock = _buffer.AsReadOnlySpan();
 
-            if (   (_buffer.ItemCount != 0 && !VerifyStructure(memblock.Length, _buffer.ItemSize, _buffer.NumOfDims, _buffer.Shape, _buffer.Strides, _buffer.Offset))
-                || (_buffer.Shape == null && (_buffer.Offset != 0 || _buffer.NumBytes() != memblock.Length))
-               ) {
-                throw PythonOps.BufferError("memoryview: invalid buffer exported from object of type {0}", PythonOps.GetPythonTypeName(@object));
-            }
-
-            _offset = _buffer.Offset;
-            _isReadOnly = _buffer.IsReadOnly;
-            _numDims = _buffer.NumOfDims;
-
-            // in flags we requested format be provided, check that the exporter complied
-            if (_buffer.Format == null)
-                throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(@object));
-            _format = _buffer.Format;
-
-            _itemSize = _buffer.ItemSize;
-            // for convenience _shape and _strides are never null, even if _numDims == 0 or _flags indicate no _shape or _strides
-            _shape = _buffer.Shape ?? (_numDims > 0 ? new int[] { _buffer.ItemCount } : Array.Empty<int>());
-
-            if (_numDims == 0) {
-                _strides = Array.Empty<int>();
-                _isCContig = true;
-            } else if (_buffer.Strides != null) {
-                _strides = _buffer.Strides;
-                _isCContig = true;
-                for (int i = _strides.Count - 1, curStride = _itemSize; i >= 0 && _isCContig; i--) {
-                    _isCContig &= _strides[i] == curStride;
-                    curStride *= _shape[i];
+                if (   (_buffer.ItemCount != 0 && !VerifyStructure(memblock.Length, _buffer.ItemSize, _buffer.NumOfDims, _buffer.Shape, _buffer.Strides, _buffer.Offset))
+                    || (_buffer.Shape == null && (_buffer.Offset != 0 || _buffer.NumBytes() != memblock.Length))
+                   ) {
+                    throw PythonOps.BufferError("memoryview: invalid buffer exported from object of type {0}", PythonOps.GetPythonTypeName(@object));
                 }
-            } else {
-                _strides = GetContiguousStrides(_shape, _itemSize);
-                _isCContig = true;
+
+                _offset = _buffer.Offset;
+                _isReadOnly = _buffer.IsReadOnly;
+                _numDims = _buffer.NumOfDims;
+
+                // in flags we requested format be provided, check that the exporter complied
+                if (_buffer.Format == null)
+                    throw PythonOps.BufferError("memoryview: object of type {0} did not report its format", PythonOps.GetPythonTypeName(@object));
+                _format = _buffer.Format;
+
+                _itemSize = _buffer.ItemSize;
+                // for convenience _shape and _strides are never null, even if _numDims == 0 or _flags indicate no _shape or _strides
+                _shape = _buffer.Shape ?? (_numDims > 0 ? new int[] { _buffer.ItemCount } : Array.Empty<int>());
+
+                if (_numDims == 0) {
+                    _strides = Array.Empty<int>();
+                    _isCContig = true;
+                } else if (_buffer.Strides != null) {
+                    _strides = _buffer.Strides;
+                    _isCContig = true;
+                    for (int i = _strides.Count - 1, curStride = _itemSize; i >= 0 && _isCContig; i--) {
+                        _isCContig &= _strides[i] == curStride;
+                        curStride *= _shape[i];
+                    }
+                } else {
+                    _strides = GetContiguousStrides(_shape, _itemSize);
+                    _isCContig = true;
+                }
+
+                // invariants
+                _numItems = _buffer.ItemCount;
+                _isFContig = _isCContig && _numDims <= 1;  // TODO: support for ND Fortran arrays not implemented
+
+                // sanity check
+                Debug.Assert(_numItems == 0 || VerifyStructure(memblock.Length, _itemSize, _numDims, _numDims > 0 ? _shape : null, _numDims > 0 ? _strides : null, _offset));
+            } catch {
+                // no one else can release the buffer, apart from the finalizer
+                ((IDisposable)this).Dispose();
+                throw;
             }
-
-            // invariants
-            _numItems = _buffer.ItemCount;
-            _isFContig = _isCContig && _numDims <= 1;  // TODO: support for ND Fortran arrays not implemented
-
-            // sanity check
-            Debug.Assert(_numItems == 0 || VerifyStructure(memblock.Length, _itemSize, _numDims, _numDims > 0 ? _shape : null, _numDims > 0 ? _strides : null, _offset));
         }
 
         public MemoryView([NotNone] MemoryView @object) {
@@ -412,13 +418,7 @@ namespace IronPython.Runtime {
                 return Bytes.Make(buf.Slice(_offset, _numItems * _itemSize).ToArray());
             }
 
-            byte[] bytes = new byte[_numItems * _itemSize];
-            int i = 0;
-            foreach (byte b in this.EnumerateBytes()) {
-                bytes[i++] = b;
-            }
-            return Bytes.Make(bytes);
-
+            return Bytes.Make(this.ToArray());
         }
 
         public object tolist() {
@@ -883,11 +883,21 @@ namespace IronPython.Runtime {
                     return ((IPythonBuffer)this).AsReadOnlySpan().SequenceEqual(((IPythonBuffer)value).AsReadOnlySpan());
                 }
 
-                // compare byte by byte
-                using var ourBytes = this.EnumerateBytes();
-                using var theirBytes = value.EnumerateBytes();
-                while (ourBytes.MoveNext() && theirBytes.MoveNext()) {
-                    if (ourBytes.Current != theirBytes.Current) return false;
+                // compare run by run; both views have the same number of bytes, but may have runs of different lengths
+                BufferRunEnumerator theirRuns = value.EnumerateRuns();
+                ReadOnlySpan<byte> theirs = default;
+                foreach (ReadOnlySpan<byte> run in this.EnumerateRuns()) {
+                    ReadOnlySpan<byte> ours = run;
+                    while (!ours.IsEmpty) {
+                        if (theirs.IsEmpty) {
+                            if (!theirRuns.MoveNext()) return false;
+                            theirs = theirRuns.Current;
+                        }
+                        int length = Math.Min(ours.Length, theirs.Length);
+                        if (!ours.Slice(0, length).SequenceEqual(theirs.Slice(0, length))) return false;
+                        ours = ours.Slice(length);
+                        theirs = theirs.Slice(length);
+                    }
                 }
 
                 return true;
@@ -908,7 +918,10 @@ namespace IronPython.Runtime {
             return true;
         }
 
-        public bool __eq__(CodeContext/*!*/ context, [NotNone] IBufferProtocol value) => __eq__(context, new MemoryView(value));
+        public bool __eq__(CodeContext/*!*/ context, [NotNone] IBufferProtocol value) {
+            using IPythonBuffer view = new MemoryView(value);
+            return __eq__(context, (MemoryView)view);
+        }
 
         [return: MaybeNotImplemented]
         public NotImplementedType __eq__(CodeContext/*!*/ context, object? value) => NotImplementedType.Value;

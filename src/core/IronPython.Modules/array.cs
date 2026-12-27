@@ -133,7 +133,7 @@ namespace IronPython.Modules {
         public static readonly BuiltinFunction _array_reconstructor = BuiltinFunction.MakeFunction(nameof(_array_reconstructor), ArrayUtils.ConvertAll(typeof(ArrayModule).GetMember(nameof(ArrayReconstructor), BindingFlags.NonPublic | BindingFlags.Static), x => (MethodBase)x), typeof(ArrayModule));
 
         [PythonType]
-        public class array : IEnumerable, IWeakReferenceable, ICollection, ICodeFormattable, IList<object>, IStructuralEquatable, IBufferProtocol {
+        public class array : IEnumerable, IWeakReferenceable, ICollection, ICodeFormattable, IList<object>, IStructuralEquatable, IRangeBufferProtocol {
             //  _data is readonly to ensure proper size locking during buffer exports
             private readonly ArrayData _data;
             private readonly char _typeCode;
@@ -1020,6 +1020,12 @@ namespace IronPython.Modules {
 
             IPythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
                 return _data.GetBuffer(this, _typeCode.ToString(), flags);
+            }
+
+            nint IRangeBufferProtocol.ByteLength => _data.ByteLength;
+
+            IPythonBuffer IRangeBufferProtocol.GetBuffer(BufferFlags flags, nint start, int count, bool throwOnError) {
+                return _data.GetBuffer(this, flags, start, count);
             }
 
             #endregion

@@ -2092,8 +2092,8 @@ namespace IronPython.Modules {
 #endif
 
         public static int write(CodeContext/*!*/ context, int fd, [NotNone] IBufferProtocol data) {
+            using var buffer = data.GetBuffer(); // outside of the try block, which would replace OverflowException with OSError
             try {
-                using var buffer = data.GetBuffer();
                 PythonContext pythonContext = context.LanguageContext;
                 var streams = pythonContext.FileManager.GetStreams(fd);
                 if (!streams.WriteStream.CanWrite) throw PythonOps.OSError(PythonErrno.EBADF, "Bad file descriptor");
