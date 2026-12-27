@@ -23,17 +23,17 @@ namespace IronPython.Benchmarks;
 /// </para>
 /// </remarks>
 internal static class VariantAdapter {
-    public const string Name = "baseline";
+    public const string Name = "tensorspan";
 
     /// <summary>
     ///   Whether buffers over 2 GB are supported by <see cref="ReadInt32"/> and <see cref="Sum"/>.
     /// </summary>
-    public const bool SupportsLarge = false;
+    public const bool SupportsLarge = true;
 
     /// <summary>
     ///   Whether a memoryview over the whole of an object larger than 2 GB is supported.
     /// </summary>
-    public const bool SupportsLargeMemoryView = false;
+    public const bool SupportsLargeMemoryView = true;
 
     /// <summary>
     ///   Obtains a simple buffer, reads its length in bytes, and releases it.
@@ -57,7 +57,7 @@ internal static class VariantAdapter {
     /// </summary>
     public static int ReadInt32(IBufferProtocol obj, long offset) {
         using IPythonBuffer buffer = obj.GetBuffer();
-        return MemoryMarshal.Read<int>(buffer.AsReadOnlySpan().Slice(checked((int)offset)));
+        return MemoryMarshal.Read<int>(buffer.AsReadOnlySpan(checked((nint)offset), sizeof(int)));
     }
 
     /// <summary>
@@ -65,7 +65,11 @@ internal static class VariantAdapter {
     /// </summary>
     public static ulong Sum(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer();
-        return Kernels.Sum(buffer.AsReadOnlySpan());
+        ulong sum = 0;
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+            sum += Kernels.Sum(chunk);
+        }
+        return sum;
     }
 
     /// <summary>
@@ -74,9 +78,8 @@ internal static class VariantAdapter {
     public static ulong SumStrided(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.StridedRO);
         ulong sum = 0;
-        using BufferEnumerator items = buffer.EnumerateItemData();
-        while (items.MoveNext()) {
-            sum += Kernels.SumBytes(items.Current);
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+            sum += Kernels.SumBytes(chunk);
         }
         return sum;
     }
@@ -85,7 +88,13 @@ internal static class VariantAdapter {
     ///   Overwrites contiguous writable data of any size.
     /// </summary>
     public static void Fill(IBufferProtocol obj, byte value) {
+        const int maxChunkLength = 1 << 30;
+
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.Writable);
-        buffer.AsSpan().Fill(value);
+        nint length = buffer.MemoryLength;
+        // Not buffer.AsTensorSpan().Fill(value), which sets the elements one by one.
+        for (nint offset = 0; offset < length; offset += maxChunkLength) {
+            buffer.AsSpan(offset, (int)Math.Min(maxChunkLength, length - offset)).Fill(value);
+        }
     }
 }
