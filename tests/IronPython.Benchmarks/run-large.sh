@@ -11,7 +11,13 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 bin="$root/bin/$configuration/$framework"
 log="$root/bin/large-$framework.log"
 
-[[ $framework == net4* ]] && command=(mono "$bin/ipy.exe") || command=(dotnet "$bin/ipy.dll")
+if [[ $framework != net4* ]]; then
+    command=(dotnet "$bin/ipy.dll")
+elif [[ ${OS:-} == Windows_NT ]]; then
+    command=("$bin/ipy.exe")
+else
+    command=(mono "$bin/ipy.exe")
+fi
 
 export IPY_LARGE_BUFFER_TESTS=1 IRONPYTHONPATH="$root/src/core/IronPython.StdLib/lib"
 "${command[@]}" "$root/tests/suite/test_buffer_large.py" > "$log" 2>&1
