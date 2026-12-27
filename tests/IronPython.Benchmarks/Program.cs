@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Diagnosers;
+using BenchmarkDotNet.Environments;
 using BenchmarkDotNet.Exporters.Json;
 using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Running;
@@ -21,7 +22,7 @@ using Perfolizer.Horology;
 // [CallerFilePath] is the absolute path of this source file, regardless of where the output is placed.
 static string ProjectDirectory([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
 
-if (args is ["--check"]) {
+if (args.Length == 1 && args[0] == "--check") {
     return SelfCheck.Run();
 }
 
@@ -32,6 +33,9 @@ Job job = Job.Default
     .WithWarmupCount(5)
     .WithIterationCount(8)
     .WithIterationTime(TimeInterval.FromMilliseconds(100));
+#if NETFRAMEWORK
+job = job.WithPlatform(Platform.X64); // or else objects larger than 2 GB might not be available
+#endif
 
 ManualConfig config = ManualConfig.Create(DefaultConfig.Instance)
     .AddDiagnoser(MemoryDiagnoser.Default)
