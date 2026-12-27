@@ -574,6 +574,9 @@ namespace IronPython.Runtime {
     /// </summary>
     /// <seealso cref="PythonBufferExtensions.EnumerateChunks"/>
     public ref struct BufferChunkEnumerator {
+        // The address of the enumerator or of any of its fields must not be passed to a method that may be not inlined.
+        // Otherwise the JIT keeps the whole enumerator in memory rather than in registers, which makes it considerably slower.
+
         // Contiguous data of large buffers is divided into chunks of about this length.
         // A power of two, so that a chunk is a whole number of vectors, hash blocks, etc.
         private const int LargeChunkLength = 1 << 30;
@@ -649,8 +652,9 @@ namespace IronPython.Runtime {
             int length = (int)Math.Min(_bytesLeft, _maxChunkLength);
             nint start = _nextOffset - _windowOffset;
             if (start < 0 || start > _window.Length - length) {
-                MoveWindow(length);
-                start = _nextOffset - _windowOffset;
+                _window = GetWindow(_buffer, _nextOffset, length, backwards: _runStride < 0, out nint windowOffset);
+                _windowOffset = windowOffset;
+                start = _nextOffset - windowOffset;
             }
             _current = _window.Slice((int)start, length);
 
@@ -662,10 +666,11 @@ namespace IronPython.Runtime {
         private bool MoveToNextRun() {
             if (_runsLeft == 0) {
                 if (_outer is null) return false;
-                if (!_outer.MoveNext(out _nextRunOffset)) {
+                if (!_outer.MoveNext(out nint offset)) {
                     _outer = null;
                     return false;
                 }
+                _nextRunOffset = offset;
                 _runsLeft = _runCount;
             }
             _runsLeft--;
@@ -678,13 +683,10 @@ namespace IronPython.Runtime {
         // Obtaining a part of a large buffer is expensive in comparison to slicing a span, so the window should serve
         // as many chunks as possible: it extends to the maximum length in the direction of the enumeration.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void MoveWindow(int chunkLength) {
-            nint start = _nextOffset;
-            if (_runStride < 0) start = (nint)Math.Max(0, start - (int.MaxValue - chunkLength));
-            int length = (int)Math.Min(_buffer.MemoryLength - start, int.MaxValue);
-
-            _window = _buffer.AsReadOnlySpan(start, length); // throws if the structure of the buffer is not valid
-            _windowOffset = start;
+        private static ReadOnlySpan<byte> GetWindow(IPythonBuffer buffer, nint chunkOffset, int chunkLength, bool backwards, out nint windowOffset) {
+            windowOffset = backwards ? (nint)Math.Max(0, chunkOffset - (int.MaxValue - chunkLength)) : chunkOffset;
+            int length = (int)Math.Min(buffer.MemoryLength - windowOffset, int.MaxValue);
+            return buffer.AsReadOnlySpan(windowOffset, length); // throws if the structure of the buffer is not valid
         }
 
         public readonly BufferChunkEnumerator GetEnumerator() => this;
