@@ -74,13 +74,13 @@ namespace IronPython.Modules {
         internal static void Update(IDigest digest, IBufferProtocol data) {
             using var buffer = data.GetBuffer();
 #if NET
-            if (buffer.IsCContiguous()) {
-                digest.BlockUpdate(buffer.AsReadOnlySpan());
-                return;
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                digest.BlockUpdate(chunk);
             }
-#endif
+#else
             byte[] bytes = buffer.AsUnsafeArray() ?? buffer.ToArray();
             digest.BlockUpdate(bytes, 0, bytes.Length);
+#endif
         }
 
         internal static Exception CannotPickleError(string name) => PythonOps.TypeError($"can't pickle {name} objects");

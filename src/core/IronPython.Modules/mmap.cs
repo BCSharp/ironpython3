@@ -1350,62 +1350,42 @@ namespace IronPython.Modules {
                 return new MmapBuffer(this, flags);
             }
 
-            private sealed unsafe class MmapBuffer : IPythonBuffer {
+            private sealed unsafe class MmapBuffer : UnmanagedBuffer {
                 private readonly MmapDefault _mmap;
                 private readonly MmapLocker _locker;
-                private readonly BufferFlags _flags;
                 private SafeMemoryMappedViewHandle? _handle;
                 private byte* _pointer = null;
 
-                public MmapBuffer(MmapDefault mmap, BufferFlags flags) {
+                public MmapBuffer(MmapDefault mmap, BufferFlags flags) : base(flags) {
                     _mmap = mmap;
-                    _flags = flags;
                     _locker = new MmapLocker(mmap);
-                    mmap.InterlockedOrState(StateBits.Exporting);
-                    _handle = _mmap._view.SafeMemoryMappedViewHandle;
-                    ItemCount = _mmap.__len__() is int i ? i : throw new NotImplementedException();
+                    try {
+                        mmap.InterlockedOrState(StateBits.Exporting);
+                        _handle = _mmap._view.SafeMemoryMappedViewHandle;
+                        ItemCount = checked((nint)_mmap._view.Capacity);
+                    } catch {
+                        _locker.Dispose(); // no one will dispose an object that failed to construct
+                        throw;
+                    }
                 }
 
-                public object Object => _mmap;
+                public override object Object => _mmap;
 
-                public bool IsReadOnly => _mmap.IsReadOnly;
+                public override bool IsReadOnly => _mmap.IsReadOnly;
 
-                public int Offset => 0;
+                public override nint MemoryLength => ItemCount;
 
-                public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
+                public override nint ItemCount { get; }
 
-                public int ItemCount { get; }
-
-                public int ItemSize => 1;
-
-                public int NumOfDims => 1;
-
-                public IReadOnlyList<int>? Shape => null;
-
-                public IReadOnlyList<int>? Strides => null;
-
-                public IReadOnlyList<int>? SubOffsets => null;
-
-                public unsafe ReadOnlySpan<byte> AsReadOnlySpan() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new ReadOnlySpan<byte>(_pointer, ItemCount);
+                protected override nint Address {
+                    get {
+                        if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
+                        if (_pointer is null) _handle.AcquirePointer(ref _pointer);
+                        return (nint)_pointer;
+                    }
                 }
 
-                public unsafe Span<byte> AsSpan() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (IsReadOnly) throw new InvalidOperationException("object is not writable");
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new Span<byte>(_pointer, ItemCount);
-                }
-
-                public unsafe MemoryHandle Pin() {
-                    if (_handle is null) throw new ObjectDisposedException(nameof(MmapBuffer));
-                    if (_pointer is null) _handle.AcquirePointer(ref _pointer);
-                    return new MemoryHandle(_pointer);
-                }
-
-                public void Dispose() {
+                public override void Dispose() {
                     var handle = Interlocked.Exchange(ref _handle, null);
                     if (handle is null) return;
                     if (_pointer is not null) handle.ReleasePointer();

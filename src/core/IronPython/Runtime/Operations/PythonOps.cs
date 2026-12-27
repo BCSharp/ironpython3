@@ -1523,6 +1523,18 @@ namespace IronPython.Runtime.Operations {
             return true;
         }
 
+        public static long FixIndex(long v, long len) {
+            if (!TryFixIndex(v, len, out long fixedIndex)) {
+                throw PythonOps.IndexError("index out of range: {0}", v);
+            }
+            return fixedIndex;
+        }
+
+        internal static bool TryFixIndex(long v, long len, out long res) {
+            res = v < 0 ? v + len : v;
+            return res >= 0 && res < len;
+        }
+
         public static void InitializeForFinalization(CodeContext/*!*/ context, object newObject) {
             IWeakReferenceable iwr = context.LanguageContext.ConvertToWeakReferenceable(newObject);
             InstanceFinalizer nif = new InstanceFinalizer(context, newObject);

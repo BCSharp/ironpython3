@@ -54,6 +54,11 @@
     <PackageReference Include="System.Memory" Version="4.6.3" />
   </ItemGroup>
 
+  <ItemGroup Condition=" '$(TargetFrameworkIdentifier)' == '.NETCoreApp' ">
+    <!-- for TensorSpan, which the .NET Framework and .NET Standard builds of the package do not contain -->
+    <PackageReference Include="System.Numerics.Tensors" Version="10.0.16" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="Lib\**\*.py" Link="lib\%(RecursiveDir)%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

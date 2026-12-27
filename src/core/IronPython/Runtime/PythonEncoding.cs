@@ -1432,7 +1432,7 @@ namespace IronPython.Runtime {
                         // if _bytesData is not null, Data is not null also
                         IPythonBuffer buf = Data!.Item1;
                         int dataOffset = Data.Item2;
-                        pos = index + _bytesData.Count - buf.NumBytes() + dataOffset;
+                        pos = index + _bytesData.Count - buf.NumBytesAsInt32() + dataOffset;
                     }
 
                     // create exception object to hand over to the user-function...

@@ -77,7 +77,7 @@ objects support decompress() and flush().";
 An optional starting value can be specified.  The returned checksum is an integer.")]
         public static object adler32([NotNone] IBufferProtocol data, long value = 1L) {
             using var buffer = data.GetBuffer();
-            var res = (uint)Adler32.GetAdler32Checksum(value, buffer.AsUnsafeArray() ?? buffer.ToArray(), 0, buffer.NumBytes());
+            var res = (uint)Adler32.GetAdler32Checksum(value, buffer.AsUnsafeArray() ?? buffer.ToArray(), 0, buffer.NumBytesAsInt32());
             if (res <= int.MaxValue) return (int)res;
             return (BigInteger)res;
         }

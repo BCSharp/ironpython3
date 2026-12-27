@@ -631,7 +631,7 @@ Read up to size bytes from the SSL socket.")]
                 using var pythonBuffer = buffer.GetBufferNoThrow(BufferFlags.Writable)
                     ?? throw PythonOps.TypeError("read() argument 2 must be read-write bytes-like object, not {0}", PythonOps.GetPythonTypeName(buffer));
 
-                var bufferLen = pythonBuffer.ItemCount;
+                var bufferLen = checked((int)pythonBuffer.ItemCount);
                 if (size <= 0 || bufferLen < size) size = bufferLen;
 
                 try {

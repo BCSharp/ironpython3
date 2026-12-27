@@ -9,9 +9,14 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+#if NET
+using System.Numerics.Tensors;
+#endif
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 using IronPython.Runtime.Exceptions;
+using IronPython.Runtime.Operations;
 
 namespace IronPython.Runtime {
     /// <summary>
@@ -182,6 +187,15 @@ namespace IronPython.Runtime {
     /// The buffer can be pinned (fixed) by obtaining a memory handle by calling method <see cref="Pin"/>.
     /// The client should make sure that all obtained memory handles are disposed before the buffer itself is disposed.
     /// </item>
+    /// <item>
+    /// The buffer may be larger than 2 GB. The whole of such a buffer is accessible as a tensor span, which requires .NET.
+    /// Clients that process the data piece by piece should use <see cref="PythonBufferExtensions.EnumerateChunks"/>,
+    /// and those that need random access, <see cref="PythonBufferExtensions.AsReadOnlySpan(IPythonBuffer, nint, int)"/>.
+    /// </item>
+    /// <item>
+    /// Exporters can derive from <see cref="ContiguousBuffer"/> or <see cref="UnmanagedBuffer"/>
+    /// rather than implement the interface from scratch.
+    /// </item>
     /// </list>
     /// </remarks>
     public interface IPythonBuffer : IDisposable {
@@ -197,9 +211,21 @@ namespace IronPython.Runtime {
         bool IsReadOnly { get; }
 
         /// <summary>
+        /// Length in bytes of the memory exposed by the buffer.
+        /// </summary>
+        /// <remarks>
+        /// If the buffer is contiguous (<see cref="Strides"/> is null), it is equal to the number of bytes of data in the buffer.
+        /// If it is greater than <see cref="int.MaxValue"/>, the memory is not accessible through <see cref="AsReadOnlySpan"/>.
+        /// </remarks>
+        nint MemoryLength { get; }
+
+        /// <summary>
         /// Read-only access to binary buffer data. Apart from indirect buffers, all of buffer data lies within the span,
         /// although if strides are used, not all of span data have to be buffer data.
         /// </summary>
+        /// <exception cref="OverflowException">
+        /// The memory is too large for a span (<see cref="MemoryLength"/> is greater than <see cref="int.MaxValue"/>).
+        /// </exception>
         ReadOnlySpan<byte> AsReadOnlySpan();
 
         /// <summary>
@@ -209,7 +235,37 @@ namespace IronPython.Runtime {
         /// <exception cref="InvalidOperationException">
         /// Thrown if accessed on a read-only buffer (<see cref="IsReadOnly"/> is true).
         /// </exception>
+        /// <exception cref="OverflowException">
+        /// The memory is too large for a span (<see cref="MemoryLength"/> is greater than <see cref="int.MaxValue"/>).
+        /// </exception>
         Span<byte> AsSpan();
+
+#if NET
+        /// <summary>
+        /// Read-only access to the same memory as provided by <see cref="AsReadOnlySpan"/>, but without the limit of its size.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The tensor is always one-dimensional and dense: it represents the raw memory, not the structure of the data in it,
+        /// which is described only by <see cref="Offset"/>, <see cref="Shape"/>, and <see cref="Strides"/>.
+        /// To obtain a tensor of buffer items, use <see cref="PythonBufferExtensions.AsReadOnlyTensorSpan{T}"/>.
+        /// </para>
+        /// <para>
+        /// A tensor span is much larger than a regular span and more expensive to create, therefore it should be avoided for small buffers.
+        /// The default implementation is sufficient for the exporters whose memory always fits in a regular span.
+        /// </para>
+        /// </remarks>
+        ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => new(AsReadOnlySpan());
+
+        /// <summary>
+        /// Writable access to the same memory as provided by <see cref="AsReadOnlyTensorSpan"/>.
+        /// May only be used if <see cref="IsReadOnly"/> is false.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown if accessed on a read-only buffer (<see cref="IsReadOnly"/> is true).
+        /// </exception>
+        TensorSpan<byte> AsTensorSpan() => new(AsSpan());
+#endif
 
         /// <summary>
         /// Creates a handle for the buffer memory exposed through <see cref="AsReadOnlySpan"/>.
@@ -226,7 +282,7 @@ namespace IronPython.Runtime {
         /// Offset (in bytes) of the first logical element in the buffer with respect to the beginning of
         /// the byte span. For non-strided buffers it is always 0.
         /// </summary>
-        int Offset { get; }
+        nint Offset { get; }
 
         /// <summary>
         /// String describing the format of a single element, using element codes as defined in the 'struct' module.
@@ -245,7 +301,7 @@ namespace IronPython.Runtime {
         /// (equal to ItemCount * ItemSize).
         /// </remarks>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.len"/>
-        int ItemCount { get; }
+        nint ItemCount { get; }
 
         /// <summary>
         /// Size in bytes of one element. It matches the element <see cref="Format"/>.
@@ -267,14 +323,14 @@ namespace IronPython.Runtime {
         /// If null, it implies a scalar or a simple 1-dimensional array.
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.shape"/>
-        IReadOnlyList<int>? Shape { get; }
+        IReadOnlyList<nint>? Shape { get; }
 
         /// <summary>
         /// For each dimension, a value indicating how many bytes to skip to get to the next element.
         /// If null, it implies a scalar or a contiguous n-dimensional array.
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.strides"/>
-        IReadOnlyList<int>? Strides { get; }
+        IReadOnlyList<nint>? Strides { get; }
 
         /// <summary>
         /// For each dimension, it provides information how to find the start of data in its subdimension.
@@ -282,7 +338,7 @@ namespace IronPython.Runtime {
         /// and can be accessed by simple offset calculations (no pointer dereferencing).
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.suboffsets"/>
-        IReadOnlyList<int>? SubOffsets { get; }
+        IReadOnlyList<nint>? SubOffsets { get; }
     }
 
     public static class PythonBufferExtensions {
@@ -290,8 +346,124 @@ namespace IronPython.Runtime {
         /// Number of bytes of data in the buffer (len).
         /// </summary>
         /// <seealso href="https://docs.python.org/3/c-api/buffer.html#c.Py_buffer.len"/>
-        public static int NumBytes(this IPythonBuffer buffer)
+        public static nint NumBytes(this IPythonBuffer buffer)
             => buffer.ItemCount * buffer.ItemSize;
+
+        /// <summary>
+        /// Number of bytes of data in the buffer (len), for clients that cannot handle more than 2 GB.
+        /// </summary>
+        /// <exception cref="OverflowException">
+        /// The buffer has more than <see cref="int.MaxValue"/> bytes of data.
+        /// </exception>
+        public static int NumBytesAsInt32(this IPythonBuffer buffer)
+            => checked((int)buffer.NumBytes());
+
+        /// <summary>
+        /// Read-only access to a part of buffer memory, which may lie beyond the first 2 GB.
+        /// </summary>
+        /// <param name="buffer">The buffer to access.</param>
+        /// <param name="offset">Offset in bytes from the beginning of buffer memory, not from <see cref="IPythonBuffer.Offset"/>.</param>
+        /// <param name="length">Length of the part in bytes.</param>
+        /// <exception cref="OverflowException">
+        /// The buffer is larger than 2 GB and the framework does not support tensor spans.
+        /// </exception>
+        public static ReadOnlySpan<byte> AsReadOnlySpan(this IPythonBuffer buffer, nint offset, int length) {
+#if NET
+            if (buffer.MemoryLength > int.MaxValue) return GetLargeSpan(buffer, offset, length);
+#endif
+            return buffer.AsReadOnlySpan().Slice(checked((int)offset), length);
+        }
+
+        /// <summary>
+        /// Writable access to a part of buffer memory, which may lie beyond the first 2 GB.
+        /// </summary>
+        /// <inheritdoc cref="AsReadOnlySpan(IPythonBuffer, nint, int)"/>
+        public static Span<byte> AsSpan(this IPythonBuffer buffer, nint offset, int length) {
+#if NET
+            if (buffer.MemoryLength > int.MaxValue) return GetLargeWritableSpan(buffer, offset, length);
+#endif
+            return buffer.AsSpan().Slice(checked((int)offset), length);
+        }
+
+#if NET
+        // Separate methods, so that the callers do not reserve and clear stack space for a tensor span if the buffer is small.
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ReadOnlySpan<byte> GetLargeSpan(IPythonBuffer buffer, nint offset, int length) {
+            // Tensors reject the position just past the end, even if no data is requested.
+            if (length == 0 && offset == buffer.MemoryLength) return default;
+            return buffer.AsReadOnlyTensorSpan().GetSpan([offset], length);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Span<byte> GetLargeWritableSpan(IPythonBuffer buffer, nint offset, int length) {
+            if (length == 0 && offset == buffer.MemoryLength) return default;
+            return buffer.AsTensorSpan().GetSpan([offset], length);
+        }
+
+        /// <summary>
+        /// Read-only access to buffer items as a tensor of the same shape as the buffer.
+        /// </summary>
+        /// <typeparam name="T">
+        /// Type of the items. Its size must be equal to <see cref="IPythonBuffer.ItemSize"/>;
+        /// it is up to the client to verify that the type corresponds to <see cref="IPythonBuffer.Format"/>.
+        /// </typeparam>
+        /// <remarks>
+        /// The buffer must be requested with <see cref="BufferFlags.StridedRO"/>, or else its shape is not reported.
+        /// A scalar is represented as a tensor with one dimension of length 1.
+        /// </remarks>
+        /// <exception cref="ArgumentException">
+        /// The layout of the data is not supported by tensors: negative or overlapping strides,
+        /// or strides that are not a multiple of the item size.
+        /// </exception>
+        public static ReadOnlyTensorSpan<T> AsReadOnlyTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged {
+            ReadOnlyTensorSpan<byte> memory = buffer.AsReadOnlyTensorSpan();
+            return CreateItemTensorSpan<T>(buffer, ref Unsafe.AsRef(in TensorMarshal.GetReference(memory)), memory.IsPinned);
+        }
+
+        /// <summary>
+        /// Writable access to buffer items as a tensor of the same shape as the buffer.
+        /// </summary>
+        /// <inheritdoc cref="AsReadOnlyTensorSpan{T}"/>
+        public static TensorSpan<T> AsTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged {
+            TensorSpan<byte> memory = buffer.AsTensorSpan();
+            return CreateItemTensorSpan<T>(buffer, ref Unsafe.AsRef(in TensorMarshal.GetReference(memory)), memory.IsPinned);
+        }
+
+        private static TensorSpan<T> CreateItemTensorSpan<T>(IPythonBuffer buffer, ref byte memory, bool pinned) where T : unmanaged {
+            int itemSize = buffer.ItemSize;
+            if (itemSize != Unsafe.SizeOf<T>()) throw new ArgumentException($"size of {typeof(T)} does not match the item size {itemSize}");
+            if (buffer.SubOffsets is not null) throw new NotImplementedException("buffers with suboffsets are not supported");
+            if (buffer.ItemCount == 0) return default;
+
+            IReadOnlyList<nint>? shape = buffer.Shape;
+            nint[] lengths = shape is null || shape.Count == 0 ? [buffer.ItemCount] : [.. shape];
+            nint[] strides = [];
+            if (buffer.Strides is IReadOnlyList<nint> byteStrides) {
+                strides = new nint[lengths.Length];
+                for (int i = 0; i < strides.Length; i++) {
+                    if (lengths[i] == 1) continue; // tensors require 0 here; protocol buffers may have any value
+                    (strides[i], nint remainder) = Math.DivRem(byteStrides[i], itemSize);
+                    if (remainder != 0) throw new ArgumentException("strides are not a multiple of the item size");
+                }
+            }
+
+            nint available = (buffer.MemoryLength - buffer.Offset) / itemSize;
+            ref T first = ref Unsafe.As<byte, T>(ref Unsafe.Add(ref memory, buffer.Offset));
+            return TensorMarshal.CreateTensorSpan(ref first, available, lengths, strides, pinned);
+        }
+#endif
+
+        /// <summary>
+        /// Enumerates buffer data as spans of contiguous bytes, each as long as possible.
+        /// </summary>
+        /// <remarks>
+        /// This is the preferred way of processing data that may be larger than 2 GB, or not contiguous.
+        /// If the buffer is contiguous and its memory fits in a regular span, all the data is provided as a single span.
+        /// Buffer items are never divided between spans. The spans are not empty.
+        /// </remarks>
+        public static BufferChunkEnumerator EnumerateChunks(this IPythonBuffer buffer)
+            => new BufferChunkEnumerator(buffer);
 
         public static BufferBytesEnumerator EnumerateBytes(this IPythonBuffer buffer)
             => new BufferBytesEnumerator(buffer);
@@ -317,11 +489,8 @@ namespace IronPython.Runtime {
             if (buffer.IsCContiguous()) {
                 return buffer.AsReadOnlySpan().ToArray();
             } else {
-                var bytes = new byte[buffer.NumBytes()];
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    bytes[i++] = b;
-                }
+                var bytes = new byte[buffer.NumBytesAsInt32()];
+                buffer.CopyTo(bytes);
                 return bytes;
             }
         }
@@ -330,9 +499,9 @@ namespace IronPython.Runtime {
             if (buffer.IsCContiguous()) {
                 buffer.AsReadOnlySpan().CopyTo(dest);
             } else {
-                int i = 0;
-                foreach (byte b in buffer.EnumerateBytes()) {
-                    dest[i++] = b;
+                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                    chunk.CopyTo(dest);
+                    dest = dest.Slice(chunk.Length);
                 }
             }
         }
@@ -387,66 +556,230 @@ namespace IronPython.Runtime {
 
         private static bool UseSameMemory(byte[] arr, ReadOnlySpan<byte> span)
             => arr.Length >= span.Length && arr.AsSpan(0, span.Length) == span;
+
+        /// <summary>
+        /// Converts <see cref="IPythonBuffer.Shape"/> or <see cref="IPythonBuffer.Strides"/> to a tuple of Python integers.
+        /// </summary>
+        internal static PythonTuple ToPythonTuple(this IReadOnlyList<nint> values) {
+            var items = new object[values.Count];
+            for (int i = 0; i < items.Length; i++) {
+                items[i] = PythonOps.ToPython(values[i]);
+            }
+            return PythonTuple.MakeTuple(items);
+        }
     }
 
-    public ref struct BufferBytesEnumerator {
-        private readonly BufferEnumerator _enumerator;
+    /// <summary>
+    /// Enumerates buffer data in the logical order as spans of contiguous bytes, each as long as possible.
+    /// </summary>
+    /// <seealso cref="PythonBufferExtensions.EnumerateChunks"/>
+    public ref struct BufferChunkEnumerator {
+        // Contiguous data of large buffers is divided into chunks of about this length.
+        // A power of two, so that a chunk is a whole number of vectors, hash blocks, etc.
+        private const int LargeChunkLength = 1 << 30;
 
-        public BufferBytesEnumerator(IPythonBuffer buffer)
-            => _enumerator = new BufferEnumerator(buffer, chunkSize: 1);
+        private readonly IPythonBuffer _buffer;
+        private readonly int _maxChunkLength;
 
-        public byte Current => _enumerator.Current[0];
-        public bool MoveNext() => _enumerator.MoveNext();
-        public void Dispose() => _enumerator.Dispose();
+        // A part of buffer memory that contains the current chunk. It is all of the memory, unless that does not fit in a span.
+        private ReadOnlySpan<byte> _window;
+        private nint _windowOffset;
 
-        public BufferBytesEnumerator GetEnumerator() => this;
-    }
+        // The data consists of runs of contiguous bytes, repeated in the innermost dimension that is not contiguous,
+        // and possibly in the outer dimensions.
+        private readonly nint _runLength;
+        private readonly nint _runStride;
+        private readonly nint _runCount;
+        private OuterDimensions? _outer;
+        private nint _nextRunOffset;
+        private nint _runsLeft;
 
-    public ref struct BufferEnumerator {
-        private readonly int _chunksize;
-        private readonly ReadOnlySpan<byte> _span;
-        private readonly IEnumerator<int> _offsets;
+        private nint _nextOffset;
+        private nint _bytesLeft; // in the current run
+        private ReadOnlySpan<byte> _current;
 
-        public BufferEnumerator(IPythonBuffer buffer, int chunkSize) {
-            if (buffer.SubOffsets != null)
+        public BufferChunkEnumerator(IPythonBuffer buffer) {
+            _buffer = buffer;
+
+            nint memoryLength = buffer.MemoryLength;
+            if (memoryLength <= int.MaxValue) {
+                _maxChunkLength = int.MaxValue;
+                _window = buffer.AsReadOnlySpan();
+            } else {
+                int itemSize = buffer.ItemSize;
+                _maxChunkLength = Math.Max(itemSize, LargeChunkLength / itemSize * itemSize);
+            }
+
+            IReadOnlyList<nint>? strides = buffer.Strides;
+            if (strides is null) {
+                Debug.Assert(buffer.Offset == 0);
+                _runLength = memoryLength;
+                _runsLeft = memoryLength > 0 ? 1 : 0;
+                return;
+            }
+
+            if (buffer.SubOffsets is not null)
                 throw new NotImplementedException("buffers with suboffsets are not supported");
 
-            _chunksize = chunkSize;
-            _span = buffer.AsReadOnlySpan();
-            _offsets = EnumerateDimension(buffer, buffer.Offset, chunkSize, 0).GetEnumerator();
+            _runLength = buffer.ItemSize;
+            if (_runLength == 0 || buffer.ItemCount == 0) return;
+
+            IReadOnlyList<nint> shape = buffer.Shape ?? throw new BufferException("buffer has strides but no shape");
+            int dim = shape.Count - 1;
+            while (dim >= 0 && (shape[dim] == 1 || strides[dim] == _runLength)) {
+                _runLength *= shape[dim--];
+            }
+
+            _nextRunOffset = buffer.Offset;
+            if (dim >= 0) {
+                _runCount = shape[dim];
+                _runStride = strides[dim];
+                if (dim > 0) _outer = new OuterDimensions(shape, strides, dim, buffer.Offset);
+            } else {
+                _runCount = 1;
+            }
+            _runsLeft = _runCount;
         }
 
-        public ReadOnlySpan<byte> Current => _span.Slice(_offsets.Current, _chunksize);
-        public bool MoveNext() => _offsets.MoveNext();
-        public void Dispose() => _offsets.Dispose();
+        public readonly ReadOnlySpan<byte> Current => _current;
 
-        public BufferEnumerator GetEnumerator() => this;
+        public bool MoveNext() {
+            if (_bytesLeft == 0 && !MoveToNextRun()) return false;
 
-        private static IEnumerable<int> EnumerateDimension(IPythonBuffer buffer, int ofs, int step, int dim) {
-            IReadOnlyList<int>? shape = buffer.Shape;
-            IReadOnlyList<int>? strides = buffer.Strides;
+            int length = (int)Math.Min(_bytesLeft, _maxChunkLength);
+            nint start = _nextOffset - _windowOffset;
+            if (start < 0 || start > _window.Length - length) {
+                MoveWindow(length);
+                start = _nextOffset - _windowOffset;
+            }
+            _current = _window.Slice((int)start, length);
 
-            if (shape == null || strides == null) {
-                // simple C-contiguous case
-                Debug.Assert(buffer.Offset == 0);
-                int len = buffer.NumBytes();
-                for (int i = 0; i < len; i += step) {
-                    yield return i;
+            _nextOffset += length;
+            _bytesLeft -= length;
+            return true;
+        }
+
+        private bool MoveToNextRun() {
+            if (_runsLeft == 0) {
+                if (_outer is null) return false;
+                if (!_outer.MoveNext(out _nextRunOffset)) {
+                    _outer = null;
+                    return false;
                 }
-            } else if (dim >= shape.Count) {
-                // iterate individual element (scalar)
-                for (int i = 0; i < buffer.ItemSize; i += step) {
-                    yield return ofs + i;
-                }
-            } else {
-                for (int i = 0; i < shape[dim]; i++) {
-                    // iterate all bytes from a subdimension
-                    foreach (int j in EnumerateDimension(buffer, ofs, step, dim + 1)) {
-                        yield return j;
+                _runsLeft = _runCount;
+            }
+            _runsLeft--;
+            _nextOffset = _nextRunOffset;
+            _nextRunOffset += _runStride;
+            _bytesLeft = _runLength;
+            return true;
+        }
+
+        // Obtaining a part of a large buffer is expensive in comparison to slicing a span, so the window should serve
+        // as many chunks as possible: it extends to the maximum length in the direction of the enumeration.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void MoveWindow(int chunkLength) {
+            nint start = _nextOffset;
+            if (_runStride < 0) start = (nint)Math.Max(0, start - (int.MaxValue - chunkLength));
+            int length = (int)Math.Min(_buffer.MemoryLength - start, int.MaxValue);
+
+            _window = _buffer.AsReadOnlySpan(start, length); // throws if the structure of the buffer is not valid
+            _windowOffset = start;
+        }
+
+        public readonly BufferChunkEnumerator GetEnumerator() => this;
+
+        /// <summary>
+        /// Position in the dimensions other than the one handled by the enumerator itself. Needed rarely, so not a part of it.
+        /// </summary>
+        private sealed class OuterDimensions {
+            private readonly IReadOnlyList<nint> _shape;
+            private readonly IReadOnlyList<nint> _strides;
+            private readonly nint[] _index;
+            private nint _offset;
+
+            public OuterDimensions(IReadOnlyList<nint> shape, IReadOnlyList<nint> strides, int count, nint offset) {
+                _shape = shape;
+                _strides = strides;
+                _index = new nint[count];
+                _offset = offset;
+            }
+
+            public bool MoveNext(out nint offset) {
+                for (int dim = _index.Length - 1; dim >= 0; dim--) {
+                    _offset += _strides[dim];
+                    if (++_index[dim] < _shape[dim]) {
+                        offset = _offset;
+                        return true;
                     }
-                    ofs += strides[dim];
+                    _offset -= _index[dim] * _strides[dim];
+                    _index[dim] = 0;
                 }
+                offset = _offset;
+                return false;
             }
         }
+    }
+
+    /// <summary>
+    /// Enumerates buffer data in the logical order as individual bytes.
+    /// </summary>
+    public ref struct BufferBytesEnumerator {
+        private BufferChunkEnumerator _chunks;
+        private ReadOnlySpan<byte> _chunk;
+        private int _position;
+
+        public BufferBytesEnumerator(IPythonBuffer buffer) {
+            _chunks = new BufferChunkEnumerator(buffer);
+            _position = -1;
+        }
+
+        public readonly byte Current => _chunk[_position];
+
+        public bool MoveNext() {
+            if (++_position < _chunk.Length) return true;
+            return MoveToNextChunk();
+        }
+
+        private bool MoveToNextChunk() {
+            _position = -1;
+            _chunk = default;
+            if (!_chunks.MoveNext()) return false;
+            _position = 0;
+            _chunk = _chunks.Current;
+            return true;
+        }
+
+        public readonly BufferBytesEnumerator GetEnumerator() => this;
+    }
+
+    /// <summary>
+    /// Enumerates buffer data in the logical order as spans of equal length.
+    /// </summary>
+    public ref struct BufferEnumerator {
+        private readonly int _chunkSize;
+        private BufferChunkEnumerator _chunks;
+        private ReadOnlySpan<byte> _rest; // starts with the current item
+
+        /// <param name="buffer">The buffer to enumerate.</param>
+        /// <param name="chunkSize">Length of the spans in bytes; a divisor of <see cref="IPythonBuffer.ItemSize"/>.</param>
+        public BufferEnumerator(IPythonBuffer buffer, int chunkSize) {
+            _chunkSize = chunkSize;
+            _chunks = new BufferChunkEnumerator(buffer);
+        }
+
+        public readonly ReadOnlySpan<byte> Current => _rest.Slice(0, _chunkSize);
+
+        public bool MoveNext() {
+            if (_rest.Length > _chunkSize) {
+                _rest = _rest.Slice(_chunkSize);
+                return true;
+            }
+            bool found = _chunks.MoveNext();
+            _rest = found ? _chunks.Current : default;
+            return found;
+        }
+
+        public readonly BufferEnumerator GetEnumerator() => this;
     }
 }

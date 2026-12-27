@@ -149,7 +149,7 @@ namespace IronPython.Modules {
                 return PythonTuple.MakeTuple(
                     NativeType.TypeFormat,
                     shape.Count,
-                    PythonTuple.Make(shape)
+                    shape.ToPythonTuple()
                 );
             }
 
@@ -167,9 +167,9 @@ namespace IronPython.Modules {
             }
 
             [PythonHidden]
-            public override IReadOnlyList<int> Shape {
+            public override IReadOnlyList<nint> Shape {
                 get {
-                    List<int> shape = new List<int>();
+                    List<nint> shape = new List<nint>();
                     var curType = NativeType;
                     while (curType is ArrayType arrayType) {
                         shape.Add(arrayType.Length);
