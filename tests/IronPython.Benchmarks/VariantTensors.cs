@@ -24,16 +24,19 @@ internal static class VariantTensors {
     ///   Read-only access to the items of the buffer as a tensor of the same shape. The buffer must outlive the tensor.
     /// </summary>
     public static ReadOnlyTensorSpan<T> AsReadOnlyTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged
-        => Wrap<T>(buffer, buffer.AsReadOnlySpan());
+        => Wrap<T>(buffer, buffer.AsReadOnlySpan(0, FirstWindowLength(buffer)));
 
     /// <summary>
     ///   Writable access to the items of the buffer as a tensor of the same shape. The buffer must outlive the tensor.
     /// </summary>
     public static TensorSpan<T> AsTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged
-        => Wrap<T>(buffer, buffer.AsSpan());
+        => Wrap<T>(buffer, buffer.AsSpan(0, FirstWindowLength(buffer)));
 
-    private static TensorSpan<T> Wrap<T>(IPythonBuffer buffer, ReadOnlySpan<byte> memory) where T : unmanaged
-        => TensorBridge.Wrap<T>(ref MemoryMarshal.GetReference(memory), memory.Length, buffer.Offset, buffer.ItemSize, buffer.ItemCount,
+    // The memory is one block, but a window gives access only to a part of it.
+    private static int FirstWindowLength(IPythonBuffer buffer) => (int)Math.Min(buffer.MemoryLength, int.MaxValue);
+
+    private static TensorSpan<T> Wrap<T>(IPythonBuffer buffer, ReadOnlySpan<byte> firstWindow) where T : unmanaged
+        => TensorBridge.Wrap<T>(ref MemoryMarshal.GetReference(firstWindow), buffer.MemoryLength, buffer.Offset, buffer.ItemSize, buffer.ItemCount,
             buffer.Format, [.. buffer.Shape ?? []], [.. buffer.Strides ?? []]);
 
     /// <summary>
@@ -42,7 +45,12 @@ internal static class VariantTensors {
     public static Tensor<T> ToTensor<T>(this IPythonBuffer buffer) where T : unmanaged {
         TensorBridge.CheckItemType<T>(buffer.ItemSize, buffer.Format);
         T[] items = new T[buffer.ItemCount];
-        buffer.CopyTo(MemoryMarshal.AsBytes(items.AsSpan()));
+        Span<T> rest = items;
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+            ReadOnlySpan<T> part = MemoryMarshal.Cast<byte, T>(chunk);
+            part.CopyTo(rest);
+            rest = rest.Slice(part.Length);
+        }
         return TensorBridge.Create(items, [.. buffer.Shape ?? []]);
     }
 

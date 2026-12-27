@@ -35,6 +35,8 @@ internal static class VariantAdapter {
     /// </summary>
     public const bool SupportsLargeMemoryView = true;
 
+    private const int MaxChunkLength = 1 << 30;
+
     /// <summary>
     ///   Obtains a simple buffer, reads its length in bytes, and releases it.
     /// </summary>
@@ -65,9 +67,10 @@ internal static class VariantAdapter {
     /// </summary>
     public static ulong Sum(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer();
+        nint length = buffer.MemoryLength;
         ulong sum = 0;
-        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
-            sum += Kernels.Sum(chunk);
+        for (nint offset = 0; offset < length; offset += MaxChunkLength) {
+            sum += Kernels.Sum(buffer.AsReadOnlySpan(offset, (int)Math.Min(MaxChunkLength, length - offset)));
         }
         return sum;
     }
@@ -89,8 +92,10 @@ internal static class VariantAdapter {
     /// </summary>
     public static void Fill(IBufferProtocol obj, byte value) {
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.Writable);
-        foreach (Span<byte> chunk in buffer.EnumerateWritableChunks()) {
-            chunk.Fill(value);
+        nint length = buffer.MemoryLength;
+        // Not buffer.EnumerateWritableChunks(), which is slower for small buffers.
+        for (nint offset = 0; offset < length; offset += MaxChunkLength) {
+            buffer.AsSpan(offset, (int)Math.Min(MaxChunkLength, length - offset)).Fill(value);
         }
     }
 }
