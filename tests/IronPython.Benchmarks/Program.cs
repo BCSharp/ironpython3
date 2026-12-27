@@ -34,11 +34,13 @@ Job job = Job.Default
     .WithIterationTime(TimeInterval.FromMilliseconds(100));
 
 ManualConfig config = ManualConfig.Create(DefaultConfig.Instance)
-    .AddJob(job)
     .AddDiagnoser(MemoryDiagnoser.Default)
     .AddColumn(StatisticColumn.Min)
     .AddExporter(JsonExporter.Brief)
     .WithArtifactsPath(Path.Combine(ProjectDirectory(), "artifacts"));
+
+// A job given on the command line would be run in addition to the one in the configuration.
+if (!args.Contains("--job")) config.AddJob(job);
 
 Console.WriteLine($"// Design variant: {VariantAdapter.Name}");
 var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, config);
