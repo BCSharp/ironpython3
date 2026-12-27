@@ -23,46 +23,51 @@ internal static class VariantTensors {
     /// <summary>
     ///   Read-only access to the items of the buffer as a tensor of the same shape. The buffer must outlive the tensor.
     /// </summary>
-    public static ReadOnlyTensorSpan<T> AsReadOnlyTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged
-        => Wrap<T>(buffer, buffer.AsReadOnlySpan());
+    public static ReadOnlyTensorSpan<T> AsReadOnlyTensorSpan<T>(this PythonBuffer buffer) where T : unmanaged
+        => Wrap<T>(buffer, buffer.AsReadOnlyNativeSpan());
 
     /// <summary>
     ///   Writable access to the items of the buffer as a tensor of the same shape. The buffer must outlive the tensor.
     /// </summary>
-    public static TensorSpan<T> AsTensorSpan<T>(this IPythonBuffer buffer) where T : unmanaged
-        => Wrap<T>(buffer, buffer.AsSpan());
+    public static TensorSpan<T> AsTensorSpan<T>(this PythonBuffer buffer) where T : unmanaged
+        => Wrap<T>(buffer, buffer.AsNativeSpan());
 
-    private static TensorSpan<T> Wrap<T>(IPythonBuffer buffer, ReadOnlySpan<byte> memory) where T : unmanaged
-        => TensorBridge.Wrap<T>(ref MemoryMarshal.GetReference(memory), memory.Length, buffer.Offset, buffer.ItemSize, buffer.ItemCount,
-            buffer.Format, [.. buffer.Shape ?? []], [.. buffer.Strides ?? []]);
+    private static TensorSpan<T> Wrap<T>(PythonBuffer buffer, ReadOnlyNativeSpan<byte> memory) where T : unmanaged
+        => TensorBridge.Wrap<T>(ref Unsafe.AsRef(in memory.GetPinnableReference()), memory.Length, buffer.Offset, buffer.ItemSize, buffer.ItemCount,
+            buffer.Format, buffer.Shape, buffer.Strides);
 
     /// <summary>
     ///   Copies the items of the buffer, which may have any layout, to a new tensor of the same shape.
     /// </summary>
-    public static Tensor<T> ToTensor<T>(this IPythonBuffer buffer) where T : unmanaged {
+    public static Tensor<T> ToTensor<T>(this PythonBuffer buffer) where T : unmanaged {
         TensorBridge.CheckItemType<T>(buffer.ItemSize, buffer.Format);
         T[] items = new T[buffer.ItemCount];
-        buffer.CopyTo(MemoryMarshal.AsBytes(items.AsSpan()));
-        return TensorBridge.Create(items, [.. buffer.Shape ?? []]);
+        Span<T> rest = items;
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateSegments()) {
+            ReadOnlySpan<T> part = MemoryMarshal.Cast<byte, T>(chunk);
+            part.CopyTo(rest);
+            rest = rest.Slice(part.Length);
+        }
+        return TensorBridge.Create(items, buffer.Shape);
     }
 
     public static float Sum(IBufferProtocol obj) {
-        using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
+        using PythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
         return Tensor.Sum(buffer.AsReadOnlyTensorSpan<float>());
     }
 
     public static Tensor<float> Copy(IBufferProtocol obj) {
-        using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
+        using PythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
         return buffer.ToTensor<float>();
     }
 
     public static void Fill<T>(IBufferProtocol obj, T value) where T : unmanaged {
-        using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.Full);
+        using PythonBuffer buffer = obj.GetBuffer(BufferFlags.Full);
         buffer.AsTensorSpan<T>().Fill(value);
     }
 
     public static (long Length, T Last) Inspect<T>(IBufferProtocol obj) where T : unmanaged {
-        using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
+        using PythonBuffer buffer = obj.GetBuffer(BufferFlags.FullRO);
         ReadOnlyTensorSpan<T> tensor = buffer.AsReadOnlyTensorSpan<T>();
         return (tensor.FlattenedLength, tensor[^1]);
     }
