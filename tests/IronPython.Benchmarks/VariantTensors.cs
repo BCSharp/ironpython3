@@ -42,7 +42,12 @@ internal static class VariantTensors {
     public static Tensor<T> ToTensor<T>(this IPythonBuffer buffer) where T : unmanaged {
         TensorBridge.CheckItemType<T>(buffer.ItemSize, buffer.Format);
         T[] items = new T[buffer.ItemCount];
-        buffer.CopyTo(MemoryMarshal.AsBytes(items.AsSpan()));
+        Span<T> rest = items;
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateRuns()) {
+            ReadOnlySpan<T> part = MemoryMarshal.Cast<byte, T>(chunk);
+            part.CopyTo(rest);
+            rest = rest.Slice(part.Length);
+        }
         return TensorBridge.Create(items, [.. buffer.Shape ?? []]);
     }
 
