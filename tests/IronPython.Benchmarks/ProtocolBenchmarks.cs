@@ -131,7 +131,10 @@ internal static class Exporters {
 
     // Some conversions done by memoryview require that a Python runtime exists.
     // This is not a field initializer, because it would not run unless the field was accessed.
-    static Exporters() => Python.CreateEngine();
+    static Exporters() {
+        SelfCheck.VerifyVariant();
+        Python.CreateEngine();
+    }
 
     public static IBufferProtocol Create(string name) {
         switch (name) {
