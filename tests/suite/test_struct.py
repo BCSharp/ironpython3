@@ -149,6 +149,13 @@ class StructTest(unittest.TestCase):
         self.assertEqual(list(it), [(1,), (2,)])
 
 
+    def test_iter_unpack_releases_buffer(self):
+        # a failure must not leave the buffer exported
+        for format in 'h', '':
+            data = bytearray(3)
+            self.assertRaises(struct.error, struct.iter_unpack, format, data)
+            data.append(0)
+
     def test_sizes(self):
         # test sizes of standard struct types
         for mode in ('<', '>', '=', '!'):

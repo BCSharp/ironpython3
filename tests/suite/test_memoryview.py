@@ -709,5 +709,98 @@ class CastTests(unittest.TestCase):
         memoryview(bytearray(b'')).cast('b')
         self.assertRaises(TypeError, memoryview(b'').cast, 'b', object()) # fails with any 2nd argument
 
+    def test_cast_too_large_shape(self):
+        mv = memoryview(bytes(16))
+        # the product exceeds the native size
+        self.assertRaises((TypeError, ValueError), mv.cast, 'B', [2**32, 2**32])
+        self.assertRaises((TypeError, ValueError), mv.cast, 'B', [2**62, 4])
+
+    def test_multidimensional_index(self):
+        ba = bytearray(range(16))
+        mv = memoryview(ba).cast('B', [2, 8])
+        self.assertEqual(mv[1, 2], 10)
+        self.assertEqual(mv[-1, -1], 15)
+        self.assertRaises(IndexError, lambda: mv[1, 8])
+        self.assertRaises(IndexError, lambda: mv[1, 2**40])
+        self.assertRaises(TypeError, lambda: mv[1, 'a'])
+        self.assertRaises(TypeError, lambda: mv[1, 2, 3])
+        mv[1, 2] = 42
+        self.assertEqual(ba[10], 42)
+
+        mv = memoryview(ba).cast('B', [2, 2, 4])
+        self.assertEqual(mv[1, 1, 3], 15)
+
+        mv = memoryview(bytes(16)).cast('B', [2, 8])
+        with self.assertRaises(TypeError):
+            mv[1, 2] = 42
+        with self.assertRaises(TypeError):
+            index = (1, 2)
+            mv[index] = 42
+
+    def test_noncontiguous(self):
+        data = bytes(range(240))
+        mv = memoryview(data)
+        for itemsize, format in (1, 'B'), (2, 'H'), (8, 'Q'):
+            items = memoryview(data).cast(format)
+            for step in 1, 2, 3, 7, 1000, -1, -2, -5, -1000:
+                for start in None, 0, 1, 5, -1:
+                    sliced = items[start::step]
+                    expected = items.tolist()[start::step]
+                    self.assertEqual(sliced.tolist(), expected)
+                    self.assertEqual(sliced.tobytes(), b''.join(x.to_bytes(itemsize, sys.byteorder) for x in expected))
+                    self.assertEqual(bytes(sliced), sliced.tobytes())
+                    self.assertEqual(bytearray(sliced), sliced.tobytes())
+                    self.assertEqual(sliced, sliced[:])
+                    self.assertEqual(sliced, items[start::step])
+                    self.assertEqual(sliced, memoryview(sliced.tobytes()).cast(format))
+                    if len(sliced) > 1:
+                        self.assertNotEqual(sliced, sliced[::-1])
+
+        table = mv.cast('B', [6, 5, 8])
+        rows = [data[i * 40:(i + 1) * 40] for i in range(6)]
+        for step in 1, 2, -1, -3:
+            self.assertEqual(table[::step].tobytes(), b''.join(rows[::step]))
+            self.assertEqual(table[::step], table[::step])
+            self.assertEqual(table[1:][::step].tobytes(), b''.join(rows[1:][::step]))
+
+    def test_assign_slice(self):
+        for value in b'1234', bytearray(b'1234'), memoryview(b'1234'), memoryview(b'1-2-3-4-')[::2], memoryview(b'4321')[::-1]:
+            ba = bytearray(b'abcdefgh')
+            mv = memoryview(ba)
+            mv[1:5] = value
+            self.assertEqual(ba, b'a1234fgh')
+            mv[::2] = value
+            self.assertEqual(ba, b'11233f4h')
+            mv[3::-1] = value
+            self.assertEqual(ba[:4], b'4321')
+            with self.assertRaises(ValueError):
+                mv[1:4] = value
+
+        # overlapping
+        ba = bytearray(b'abcdefgh')
+        mv = memoryview(ba)
+        mv[1:5] = mv[0:4]
+        self.assertEqual(ba, b'aabcdfgh')
+        mv[0:4] = mv[1:5]
+        self.assertEqual(ba, b'abcddfgh')
+        mv[:] = mv[::-1]
+        self.assertEqual(ba, b'hgfddcba')
+
+        # the value must be released
+        value = bytearray(b'xyz')
+        mv[:3] = value
+        value.append(0)
+
+    def test_truth_value(self):
+        self.assertTrue(memoryview(b'a'))
+        self.assertFalse(memoryview(b''))
+        self.assertIs(not memoryview(b''), True)
+
+    def test_equality_releases_buffer(self):
+        ba = bytearray(b'abc')
+        self.assertTrue(memoryview(b'abc') == ba)
+        self.assertFalse(memoryview(b'abc') != ba)
+        ba.append(0)
+
 
 run_test(__name__)
