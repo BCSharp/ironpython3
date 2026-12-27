@@ -165,7 +165,7 @@ namespace IronPython.Runtime {
         }
 
         // used by IronPython
-        public string GetString(IPythonBuffer input, int index, int count) {
+        public string GetString(PythonBuffer input, int index, int count) {
             PrepareResidentDecoder();
             return _residentDecoder.GetString(input, index, count);
         }
@@ -812,7 +812,7 @@ namespace IronPython.Runtime {
             }
 
             // used by IronPython
-            public string GetString(IPythonBuffer input, int index, int count) {
+            public string GetString(PythonBuffer input, int index, int count) {
                 var fbuf1 = GetPythonDecoderFallbackBuffer(_pass1decoder);
 
                 // This allows for UnicodeDecodeError, if occurred, to contain the whole input
@@ -864,7 +864,7 @@ namespace IronPython.Runtime {
             protected bool DecodingMode { get; private set; }
             protected int EncodingCharWidth { get; }
             protected int CodePage { get; }
-            public Tuple<IPythonBuffer, int>? Data { get; set; }
+            public Tuple<PythonBuffer, int>? Data { get; set; }
 
             public virtual void PrepareIncrement(bool forDecoding) {
                 if (DecodingMode) {
@@ -1400,7 +1400,7 @@ namespace IronPython.Runtime {
                     int pos;
                     if (_bytesData is null) {
                         if (Data is not null) {
-                            IPythonBuffer buf = Data.Item1;
+                            PythonBuffer buf = Data.Item1;
                             int dataOffset = Data.Item2;
                             if (index < 0) {
                                 // corner case, the unknown data starts at the end of the previous increment (or earlier)
@@ -1413,7 +1413,7 @@ namespace IronPython.Runtime {
                                 bytesObj = _bytesData = Bytes.Make(extData);
                                 pos = 0;
                             } else {
-                                if (buf.Object is Bytes bytes && bytes.Count == buf.NumBytes() && dataOffset == 0) {
+                                if (buf.Object is Bytes bytes && bytes.Count == buf.NumBytes && dataOffset == 0) {
                                     // fast track, no data copy
                                     bytesObj = _bytesData = new Bytes(bytes);
                                 } else {
@@ -1430,9 +1430,9 @@ namespace IronPython.Runtime {
                     } else {
                         bytesObj = _bytesData;
                         // if _bytesData is not null, Data is not null also
-                        IPythonBuffer buf = Data!.Item1;
+                        PythonBuffer buf = Data!.Item1;
                         int dataOffset = Data.Item2;
-                        pos = index + _bytesData.Count - buf.NumBytes() + dataOffset;
+                        pos = index + _bytesData.Count - checked((int)buf.NumBytes) + dataOffset;
                     }
 
                     // create exception object to hand over to the user-function...
@@ -1470,7 +1470,7 @@ namespace IronPython.Runtime {
                         if (flush) {
                             _previousDataLen = 0;
                         } else if (Data is not null) {
-                            IPythonBuffer buf = Data.Item1;
+                            PythonBuffer buf = Data.Item1;
                             int dataOffset = Data.Item2;
                             var span = buf.AsReadOnlySpan().Slice(dataOffset);
                             int retain = _previousData.Length - span.Length;

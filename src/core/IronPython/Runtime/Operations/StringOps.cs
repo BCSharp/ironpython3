@@ -1860,9 +1860,9 @@ namespace IronPython.Runtime.Operations {
 
         private static readonly DecoderFallback ReplacementFallback = new DecoderReplacementFallback("\ufffd");
 
-        internal static string DoDecode(CodeContext context, IPythonBuffer buffer, string? errors, string encoding, Encoding e, int numBytes = -1) {
+        internal static string DoDecode(CodeContext context, PythonBuffer buffer, string? errors, string encoding, Encoding e, int numBytes = -1) {
             // Precondition: only bytes-like buffers accepted
-            Debug.Assert(buffer.IsCContiguous());
+            Debug.Assert(buffer.IsCContiguous);
 
             var span = buffer.AsReadOnlySpan();
             int start = GetStartingOffset(span, ref e);

@@ -188,7 +188,7 @@ namespace IronPython.SQLite
             else if(arg is IBufferProtocol bufferProtocol)
             {
                 // bytes, bytearray, memoryview...
-                using IPythonBuffer buffer = bufferProtocol.GetBuffer();
+                using PythonBuffer buffer = bufferProtocol.GetBuffer();
                 rc = Sqlite3.sqlite3_bind_blob(this.st, index, buffer.AsReadOnlySpan().ToArray(), -1, Sqlite3.SQLITE_TRANSIENT);
             }
             else

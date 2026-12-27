@@ -151,6 +151,22 @@ namespace IronPython.Runtime {
             count = PythonOps.GetSliceCount(ostart, ostop, ostep);
         }
 
+        /// <summary>
+        /// Like the method above, but for sequences of any length.
+        /// </summary>
+        internal void GetIndicesAndCount(long length, out long ostart, out long ostop, out long ostep, out long count) {
+            PythonOps.FixSlice(length, ToIndex(start), ToIndex(stop), ToIndex(step), out ostart, out ostop, out ostep, out count);
+
+            static long? ToIndex(object? value) {
+                if (value is null) return null;
+                if (value is int i) return i;
+                if (!PythonOps.TryToIndex(value, out BigInteger index)) {
+                    throw PythonOps.TypeError("slice indices must be integers or None or have an __index__ method");
+                }
+                return index < -long.MaxValue ? -long.MaxValue : index > long.MaxValue ? long.MaxValue : (long)index;
+            }
+        }
+
         #endregion
     }
 }

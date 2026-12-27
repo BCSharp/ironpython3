@@ -1523,6 +1523,11 @@ namespace IronPython.Runtime.Operations {
             return true;
         }
 
+        internal static bool TryFixIndex(long v, long len, out long res) {
+            res = v < 0 ? v + len : v;
+            return res >= 0 && res < len;
+        }
+
         public static void InitializeForFinalization(CodeContext/*!*/ context, object newObject) {
             IWeakReferenceable iwr = context.LanguageContext.ConvertToWeakReferenceable(newObject);
             InstanceFinalizer nif = new InstanceFinalizer(context, newObject);

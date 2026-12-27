@@ -7,7 +7,6 @@
 #if FEATURE_CTYPES
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -78,18 +77,18 @@ namespace IronPython.Modules {
                     ?? throw PythonOps.TypeErrorForBytesLikeTypeMismatch(data);
 #endif
 
-                IPythonBuffer buffer = bp.GetBuffer(BufferFlags.FullRO);
+                PythonBuffer buffer = bp.GetBuffer(BufferFlags.FullRO);
                 if (buffer.IsReadOnly) {
                     buffer.Dispose();
                     throw PythonOps.TypeError("underlying buffer is not writable");
                 }
-                if (!buffer.IsCContiguous()) {
+                if (!buffer.IsCContiguous) {
                     buffer.Dispose();
                     throw PythonOps.TypeError("underlying buffer is not C contiguous");
                 }
 
                 try {
-                    ValidateArraySizes(buffer.NumBytes(), offset, size);
+                    ValidateArraySizes(checked((int)buffer.NumBytes), offset, size);
                     MemHolder = new MemoryHolder(buffer, offset, size);
                 } catch {
                     buffer.Dispose();
@@ -106,7 +105,7 @@ namespace IronPython.Modules {
                     ?? throw PythonOps.TypeErrorForBytesLikeTypeMismatch(data);
 #endif
 
-                using IPythonBuffer buffer = bp.GetBuffer();
+                using PythonBuffer buffer = bp.GetBuffer();
                 var span = buffer.AsReadOnlySpan();
                 ValidateArraySizes(span.Length, offset, size);
                 MemHolder = new MemoryHolder(size);
@@ -120,32 +119,43 @@ namespace IronPython.Modules {
             public void Dispose() {
                 if (!_disposed) {
                     _disposed = true;
-                    if (_numExports == 0) {
-                        MemoryHolder? holder = Interlocked.Exchange(ref _memHolder, null);
-                        holder?.Dispose();
-                    }
+                    // the holder defers freeing the memory if there are extant buffers
+                    MemoryHolder? holder = Interlocked.Exchange(ref _memHolder, null);
+                    holder?.Dispose();
                 }
             }
 
             #region IBufferProtocol
 
-            private int _numExports;
+            private BufferLayout? _bufferLayout;
 
-            IPythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
+            unsafe PythonBuffer? IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
                 if (_disposed) throw new ObjectDisposedException(GetType().Name);
-                _ = MemHolder; // check if fully initialized
-                Interlocked.Increment(ref _numExports);
-                return new CDataView(this);
+
+                MemoryHolder holder = MemHolder;
+                BufferLayout layout = _bufferLayout ??= MakeBufferLayout();
+                if (!flags.HasFlag(BufferFlags.ND) && holder.OwnsData && holder.Size > NativeType.Size) {
+                    // memory enlarged by ctypes.resize is a part of the data, although not of the shape
+                    layout = BufferLayout.Bytes;
+                }
+
+                // The holder is the owner rather than this object, because it can be replaced while there are extant buffers.
+                holder.AddChild();
+                PythonBuffer? buffer = null;
+                try {
+                    return buffer = PythonBuffer.FromPointer(this, holder.UnsafeAddress.ToPointer(), holder.Size, flags, throwOnError, layout: layout, owner: holder);
+                } finally {
+                    if (buffer is null) holder.ReleaseChild();
+                }
             }
 
-            // May be executed concurremtly with Dispose(), GetBuffer(), or another ReleaseBuffer()
-            private void ReleaseBuffer() {
-                Debug.Assert(_numExports > 0);
-                int cnt = Interlocked.Decrement(ref _numExports);
-                if (cnt == 0 && _disposed) {
-                    MemoryHolder? holder = Interlocked.Exchange(ref _memHolder, null);
-                    holder?.Dispose();
+            private BufferLayout MakeBufferLayout() {
+                IReadOnlyList<int>? dimensions = Shape;
+                var shape = new nint[dimensions?.Count ?? 0];
+                for (int i = 0; i < shape.Length; i++) {
+                    shape[i] = dimensions![i]; // not null if shape is not empty
                 }
+                return new BufferLayout(NativeType.TypeFormat, ItemSize, shape);
             }
 
             [PythonHidden]
@@ -166,48 +176,6 @@ namespace IronPython.Modules {
 
             [PythonHidden]
             public virtual IReadOnlyList<int>? Shape => null;
-
-
-            private sealed class CDataView : IPythonBuffer {
-                private CData? _cdata;
-                private CData CData => _cdata ?? throw new ObjectDisposedException(nameof(CDataView));
-
-                internal CDataView(CData cdata) => _cdata = cdata;
-
-                public void Dispose() {
-                    CData? cdata = Interlocked.Exchange(ref _cdata, null);
-                    cdata?.ReleaseBuffer();
-                }
-
-                public object Object => CData;
-
-                unsafe ReadOnlySpan<byte> IPythonBuffer.AsReadOnlySpan()
-                    => new Span<byte>(CData.MemHolder.UnsafeAddress.ToPointer(), CData.MemHolder.Size);
-
-                unsafe Span<byte> IPythonBuffer.AsSpan()
-                    => new Span<byte>(CData.MemHolder.UnsafeAddress.ToPointer(), CData.MemHolder.Size);
-
-                unsafe MemoryHandle IPythonBuffer.Pin()
-                    => new MemoryHandle(CData.MemHolder.UnsafeAddress.ToPointer());
-
-                public int Offset => 0;
-
-                public int ItemCount => CData.ItemCount;
-
-                public string Format => CData.NativeType.TypeFormat;
-
-                public int ItemSize => CData.ItemSize;
-
-                public int NumOfDims => Shape?.Count ?? (ItemCount > 1 ? 1 : 0);
-
-                public bool IsReadOnly => false;
-
-                public IReadOnlyList<int>? Shape => CData.Shape;
-
-                IReadOnlyList<int>? IPythonBuffer.Strides => null;
-
-                IReadOnlyList<int>? IPythonBuffer.SubOffsets => null;
-            }
 
             #endregion
         }

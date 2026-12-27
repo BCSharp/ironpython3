@@ -116,13 +116,13 @@ namespace IronPython.Runtime {
             return buffer;
         }
 
-        public int ReadInto(IPythonBuffer buffer) {
+        public int ReadInto(PythonBuffer buffer) {
 #if NETCOREAPP
             return _readStream.Read(buffer.AsSpan());
 #else
             byte[]? bytes = buffer.AsUnsafeWritableArray();
             if (bytes is not null) {
-                return _readStream.Read(bytes, 0, buffer.NumBytes());
+                return _readStream.Read(bytes, 0, checked((int)buffer.NumBytes));
             }
 
             var span = buffer.AsSpan();
@@ -142,16 +142,21 @@ namespace IronPython.Runtime {
 #endif
         }
 
-        public int Write(IPythonBuffer buffer) {
-            int count;
+        public long Write(PythonBuffer buffer) {
+            long count = buffer.NumBytes;
 #if NETCOREAPP
-            ReadOnlySpan<byte> bytes = buffer.AsReadOnlySpan();
-            count = bytes.Length;
-            _writeStream.Write(bytes);
+            foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks()) {
+                _writeStream.Write(chunk);
+            }
 #else
-            byte[] bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray() ?? buffer.ToArray();
-            count = buffer.NumBytes();
-            _writeStream.Write(bytes, 0, count);
+            byte[]? bytes = buffer.AsUnsafeArray() ?? buffer.AsUnsafeWritableArray();
+            if (bytes is not null) {
+                _writeStream.Write(bytes, 0, checked((int)count));
+            } else {
+                foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks(maxLength: 0x10000)) {
+                    _writeStream.Write(chunk.ToArray(), 0, chunk.Length);
+                }
+            }
 #endif
             if (ClrModule.IsMono && count == 1) {
                 _writeStream.Flush(); // IO at this level is not supposed to buffer so we need to call Flush (only needed on Mono)

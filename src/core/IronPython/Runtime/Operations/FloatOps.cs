@@ -44,7 +44,7 @@ namespace IronPython.Runtime.Operations {
             } else if (x is Extensible<string> es) {
                 str = es.Value;
             } else if (x is IBufferProtocol bufferProtocol) {
-                using IPythonBuffer buf = bufferProtocol.GetBufferNoThrow()
+                using PythonBuffer buf = bufferProtocol.GetBufferNoThrow()
                     ?? throw PythonOps.TypeErrorForBadInstance($"{type.Name}() argument must be a string or a number, not '{{0}}'", x);
                 str = buf.AsReadOnlySpan().MakeString();
                 replaceUnicode = false;

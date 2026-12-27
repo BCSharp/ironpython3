@@ -100,7 +100,7 @@ namespace IronPython.Runtime.Operations {
                 return ret;
             }
             if (obj is IBufferProtocol bp) {
-                using (IPythonBuffer buf = bp.GetBuffer()) {
+                using (PythonBuffer buf = bp.GetBuffer()) {
                     return buf.AsReadOnlySpan().ToArray();
                 }
             }
@@ -112,7 +112,7 @@ namespace IronPython.Runtime.Operations {
                 case IList<byte> lob when !(lob is ListGenericWrapper<byte>):
                     return lob;
                 case IBufferProtocol bp:
-                    using (IPythonBuffer buf = bp.GetBuffer()) {
+                    using (PythonBuffer buf = bp.GetBuffer()) {
                         return buf.AsReadOnlySpan().ToArray();
                     }
                 case ReadOnlyMemory<byte> rom:

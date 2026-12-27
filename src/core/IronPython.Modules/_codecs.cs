@@ -89,13 +89,13 @@ namespace IronPython.Modules {
         /// </summary>
         public static PythonTuple charmap_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors, [NotNone] string map) {
             EncodingMap em = new EncodingMap(map, compileForDecoding: true, compileForEncoding: false);
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "charmap", new EncodingMapEncoding(em), buffer, errors).ToPythonTuple();
         }
 
         public static PythonTuple charmap_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, IDictionary<object, object>? map = null) {
             if (map != null) {
-                using IPythonBuffer buffer = input.GetBuffer();
+                using PythonBuffer buffer = input.GetBuffer();
                 return DoDecode(context, "charmap", new CharmapEncoding(map), buffer, errors).ToPythonTuple();
             } else {
                 return latin_1_decode(context, input, errors);
@@ -110,7 +110,7 @@ namespace IronPython.Modules {
             if (encoding == null) {
                 PythonContext lc = context.LanguageContext;
                 if (obj is IBufferProtocol bp) {
-                    using IPythonBuffer buffer = bp.GetBuffer();
+                    using PythonBuffer buffer = bp.GetBuffer();
                     return StringOps.DoDecode(context, buffer, errors, lc.GetDefaultEncodingName(), lc.DefaultEncoding);
                 } else {
                     throw PythonOps.TypeError("expected bytes-like object, got {0}", PythonOps.GetPythonTypeName(obj));
@@ -149,7 +149,7 @@ namespace IronPython.Modules {
             => escape_decode(StringOps.DoEncodeUtf8(context, data), errors);
 
         public static PythonTuple escape_decode([NotNone] IBufferProtocol data, string? errors = null) {
-            using IPythonBuffer buffer = data.GetBuffer();
+            using PythonBuffer buffer = data.GetBuffer();
             var span = buffer.AsReadOnlySpan();
             var res = LiteralParser.ParseBytes(span, isRaw: false, isAscii: false, normalizeLineEndings: false, getErrorHandler(errors));
 
@@ -176,7 +176,7 @@ namespace IronPython.Modules {
         private static byte[]? _replacementMarker;
 
         public static PythonTuple/*!*/ escape_encode([NotNone] Bytes data, string? errors = null) {
-            using IPythonBuffer buffer = ((IBufferProtocol)data).GetBuffer();
+            using PythonBuffer buffer = ((IBufferProtocol)data).GetBuffer();
             var span = buffer.AsReadOnlySpan();
             var result = new List<byte>(span.Length);
             for (int i = 0; i < span.Length; i++) {
@@ -204,7 +204,7 @@ namespace IronPython.Modules {
         #region Latin-1 Functions
 
         public static PythonTuple latin_1_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "latin-1", StringOps.Latin1Encoding, buffer, errors).ToPythonTuple();
         }
 
@@ -217,7 +217,7 @@ namespace IronPython.Modules {
 
         [SupportedOSPlatform("windows"), PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
         public static PythonTuple mbcs_decode(CodeContext/*!*/ context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "mbcs", StringOps.CodecsInfo.MbcsEncoding, buffer, errors).ToPythonTuple();
         }
 
@@ -231,7 +231,7 @@ namespace IronPython.Modules {
 
         [SupportedOSPlatform("windows"), PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
         public static PythonTuple oem_decode(CodeContext/*!*/ context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "oem", StringOps.CodecsInfo.OemEncoding, buffer, errors).ToPythonTuple();
         }
 
@@ -248,7 +248,7 @@ namespace IronPython.Modules {
             // TODO: Use Win32 API MultiByteToWideChar https://docs.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar
             string encodingName = $"cp{codepage}";
             Encoding encoding = Encoding.GetEncoding(codepage);
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, encodingName, encoding, buffer, errors).ToPythonTuple();
         }
 
@@ -271,10 +271,10 @@ namespace IronPython.Modules {
         }
 
         public static PythonTuple raw_unicode_escape_decode(CodeContext/*!*/ context, [NotNone] IBufferProtocol input, string? errors = null) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return PythonTuple.MakeTuple(
                 StringOps.DoDecode(context, buffer, errors, "raw-unicode-escape", StringOps.CodecsInfo.RawUnicodeEscapeEncoding),
-                buffer.NumBytes()
+                checked((int)buffer.NumBytes)
             );
         }
 
@@ -296,10 +296,10 @@ namespace IronPython.Modules {
         }
 
         public static PythonTuple unicode_escape_decode(CodeContext/*!*/ context, [NotNone] IBufferProtocol input, string? errors = null) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return PythonTuple.MakeTuple(
                 StringOps.DoDecode(context, buffer, errors, "unicode-escape", StringOps.CodecsInfo.UnicodeEscapeEncoding),
-                buffer.NumBytes()
+                checked((int)buffer.NumBytes)
             );
         }
 
@@ -318,7 +318,7 @@ namespace IronPython.Modules {
             => readbuffer_encode(StringOps.DoEncodeUtf8(context, input), errors);
 
         public static PythonTuple readbuffer_encode([NotNone] IBufferProtocol input, string? errors = null) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             var bytes = Bytes.Make(buffer.AsReadOnlySpan().ToArray());
             return PythonTuple.MakeTuple(bytes, bytes.Count);
         }
@@ -334,7 +334,7 @@ namespace IronPython.Modules {
 
         public static PythonTuple unicode_internal_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null) {
             PythonOps.Warn(context, PythonExceptions.DeprecationWarning, "unicode_internal codec has been deprecated");
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "unicode-internal", UnicodeInternalEncoding, buffer, errors).ToPythonTuple();
         }
 
@@ -345,7 +345,7 @@ namespace IronPython.Modules {
 
         public static PythonTuple unicode_internal_encode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null) {
             PythonOps.Warn(context, PythonExceptions.DeprecationWarning, "unicode_internal codec has been deprecated");
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             var bytes = Bytes.Make(buffer.AsReadOnlySpan().ToArray());
             return PythonTuple.MakeTuple(bytes, bytes.Count);
         }
@@ -367,7 +367,7 @@ namespace IronPython.Modules {
 
         public static PythonTuple utf_16_ex_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, int byteorder = 0, bool final = false) {
 
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             var span = buffer.AsReadOnlySpan();
             Tuple<string, int> res;
 
@@ -418,7 +418,7 @@ namespace IronPython.Modules {
         [DisallowNull] private static byte[]? _bom_utf16_le;
 
         public static PythonTuple utf_16_le_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-16-le", Utf16LeEncoding, buffer, errors, NumEligibleUtf16Bytes(buffer.AsReadOnlySpan(), final, isLE: true)).ToPythonTuple();
         }
 
@@ -438,7 +438,7 @@ namespace IronPython.Modules {
         [DisallowNull] private static byte[]? _bom_utf16_be;
 
         public static PythonTuple utf_16_be_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-16-be", Utf16BeEncoding, buffer, errors, NumEligibleUtf16Bytes(buffer.AsReadOnlySpan(), final, isLE: false)).ToPythonTuple();
         }
 
@@ -450,7 +450,7 @@ namespace IronPython.Modules {
         #region Utf-7 Functions
 
         public static PythonTuple utf_7_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-7", Encoding.UTF7, buffer, errors, NumEligibleUtf7Bytes(buffer.AsReadOnlySpan(), final)).ToPythonTuple();
         }
 
@@ -482,7 +482,7 @@ namespace IronPython.Modules {
         [DisallowNull] private static Encoding? _utf8Encoding;
 
         public static PythonTuple utf_8_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-8", Utf8Encoding, buffer, errors, NumEligibleUtf8Bytes(buffer.AsReadOnlySpan(), final)).ToPythonTuple();
         }
 
@@ -528,7 +528,7 @@ namespace IronPython.Modules {
 
         public static PythonTuple utf_32_ex_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, int byteorder = 0, bool final = false) {
 
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             var span = buffer.AsReadOnlySpan();
             int numBytes = NumEligibleUtf32Bytes(span, final);
             Tuple<string, int> res;
@@ -575,7 +575,7 @@ namespace IronPython.Modules {
         [DisallowNull] private static byte[]? _bom_utf32_le;
 
         public static PythonTuple utf_32_le_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-32-le", Utf32LeEncoding, buffer, errors, NumEligibleUtf32Bytes(buffer.AsReadOnlySpan(), final)).ToPythonTuple();
         }
 
@@ -596,7 +596,7 @@ namespace IronPython.Modules {
         [DisallowNull] private static byte[]? _bom_utf32_be;
 
         public static PythonTuple utf_32_be_decode(CodeContext context, [NotNone] IBufferProtocol input, string? errors = null, bool final = false) {
-            using IPythonBuffer buffer = input.GetBuffer();
+            using PythonBuffer buffer = input.GetBuffer();
             return DoDecode(context, "utf-32-be", Utf32BeEncoding, buffer, errors, NumEligibleUtf32Bytes(buffer.AsReadOnlySpan(), final)).ToPythonTuple();
         }
 
@@ -607,9 +607,9 @@ namespace IronPython.Modules {
 
         #region Private implementation
 
-        private static Tuple<string, int> DoDecode(CodeContext context, string encodingName, Encoding encoding, IPythonBuffer input, string? errors, int numBytes = -1) {
+        private static Tuple<string, int> DoDecode(CodeContext context, string encodingName, Encoding encoding, PythonBuffer input, string? errors, int numBytes = -1) {
             var decoded = StringOps.DoDecode(context, input, errors, encodingName, encoding, numBytes);
-            return Tuple.Create(decoded, numBytes >= 0 ? numBytes : input.NumBytes());
+            return Tuple.Create(decoded, numBytes >= 0 ? numBytes : checked((int)input.NumBytes));
         }
 
         private static Tuple<Bytes, int> DoEncode(CodeContext context, string encodingName, Encoding encoding, string input, string? errors, bool includePreamble = false) {

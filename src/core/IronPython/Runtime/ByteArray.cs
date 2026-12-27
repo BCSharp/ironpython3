@@ -85,7 +85,7 @@ namespace IronPython.Runtime {
             } else {
                 lock (this) {
                     _bytes.Clear();
-                    using IPythonBuffer buffer = source.GetBuffer(BufferFlags.FullRO);
+                    using PythonBuffer buffer = source.GetBuffer(BufferFlags.FullRO);
                     _bytes.AddRange(buffer);
                 }
             }
@@ -1512,7 +1512,7 @@ namespace IronPython.Runtime {
         public bool __eq__(CodeContext context, [NotNone] MemoryView value) => Equals(value.tobytes());
 
         public bool __eq__(CodeContext context, [NotNone] IBufferProtocol value) {
-            using (IPythonBuffer buf = value.GetBuffer()) {
+            using (PythonBuffer buf = value.GetBuffer()) {
                 return Equals(buf.AsReadOnlySpan());
             }
         }
@@ -1603,8 +1603,8 @@ namespace IronPython.Runtime {
 
         #region IBufferProtocol Members
 
-        IPythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
-            return _bytes.GetBuffer(this, "B", flags);
+        PythonBuffer? IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
+            return _bytes.GetBuffer(this, BufferLayout.Bytes, flags, throwOnError);
         }
 
         #endregion

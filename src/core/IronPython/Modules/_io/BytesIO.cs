@@ -488,8 +488,8 @@ namespace IronPython.Modules {
                 _data = data;
             }
 
-            IPythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError)
-                => _data.GetBuffer(this, "B", flags);
+            PythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError)
+                => _data.GetBuffer(this, BufferLayout.Bytes, flags, throwOnError);
         }
     }
 }

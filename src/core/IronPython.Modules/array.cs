@@ -350,8 +350,8 @@ namespace IronPython.Modules {
             }
 
             public void frombytes([NotNone] IBufferProtocol buffer) {
-                using IPythonBuffer pb = buffer.GetBuffer();
-                if ((pb.NumBytes() % itemsize) != 0) throw PythonOps.ValueError("bytes length not a multiple of item size");
+                using PythonBuffer pb = buffer.GetBuffer();
+                if ((pb.NumBytes % itemsize) != 0) throw PythonOps.ValueError("bytes length not a multiple of item size");
 
                 if (buffer is Bytes b) {
                     FromBytes(b);
@@ -1018,8 +1018,11 @@ namespace IronPython.Modules {
 
             #region IBufferProtocol Members
 
-            IPythonBuffer IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
-                return _data.GetBuffer(this, _typeCode.ToString(), flags);
+            private BufferLayout? _bufferLayout;
+
+            PythonBuffer? IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
+                _bufferLayout ??= new BufferLayout(_typeCode.ToString(), itemsize);
+                return _data.GetBuffer(this, _bufferLayout, flags, throwOnError);
             }
 
             #endregion

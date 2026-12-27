@@ -604,7 +604,7 @@ namespace IronPython.Modules {
             }
 
             public int send([NotNone] IBufferProtocol data, int flags = 0) {
-                using IPythonBuffer buffer = data.GetBuffer();
+                using PythonBuffer buffer = data.GetBuffer();
                 return sendWorker(buffer.AsUnsafeArray() ?? buffer.ToArray(), flags);
             }
 
@@ -641,7 +641,7 @@ namespace IronPython.Modules {
             }
 
             public void sendall([NotNone] IBufferProtocol data, int flags = 0) {
-                using IPythonBuffer buffer = data.GetBuffer();
+                using PythonBuffer buffer = data.GetBuffer();
                 sendallWorker(buffer.AsUnsafeArray() ?? buffer.ToArray(), flags);
             }
 
@@ -679,7 +679,7 @@ namespace IronPython.Modules {
             }
 
             public int sendto([NotNone] IBufferProtocol data, int flags, [NotNone] PythonTuple address) {
-                using IPythonBuffer buffer = data.GetBuffer();
+                using PythonBuffer buffer = data.GetBuffer();
                 return sendtoWorker(buffer.AsUnsafeArray() ?? buffer.ToArray(), flags, address);
             }
 
@@ -800,7 +800,7 @@ namespace IronPython.Modules {
                     }
 
                     if (value is IBufferProtocol bp) {
-                        using IPythonBuffer buf = bp.GetBuffer();
+                        using PythonBuffer buf = bp.GetBuffer();
                         _socket.SetSocketOption(level, name, buf.AsReadOnlySpan().ToArray());
                         return;
                     }

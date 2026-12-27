@@ -154,7 +154,7 @@ public static class PythonFcntl {
 
         const int defaultBufSize = 1024;
         int bufSize;
-        IPythonBuffer? buf = null;
+        PythonBuffer? buf = null;
 
         if (mutate_flag) {
             buf = arg.GetBufferNoThrow(BufferFlags.Writable);

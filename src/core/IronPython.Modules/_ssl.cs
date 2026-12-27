@@ -245,7 +245,7 @@ namespace IronPython.Modules {
                         _cert_store.Add(ReadCertificate(context, string.Empty, lines.ToArray()));
 #endif
                     } else if (cadata is IBufferProtocol cabuf) {
-                        using IPythonBuffer buf = cabuf.GetBuffer();
+                        using PythonBuffer buf = cabuf.GetBuffer();
                         var contents = buf.AsReadOnlySpan();
                         while (contents.Length > 0) {
 #if NET10_0_OR_GREATER
@@ -632,7 +632,7 @@ Read up to size bytes from the SSL socket.")]
                     ?? throw PythonOps.TypeError("read() argument 2 must be read-write bytes-like object, not {0}", PythonOps.GetPythonTypeName(buffer));
 
                 var bufferLen = pythonBuffer.ItemCount;
-                if (size <= 0 || bufferLen < size) size = bufferLen;
+                if (size <= 0 || bufferLen < size) size = checked((int)bufferLen);
 
                 try {
 #if NETCOREAPP

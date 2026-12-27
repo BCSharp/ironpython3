@@ -172,7 +172,7 @@ namespace IronPython.Runtime.Operations {
 
             object? value;
             if (!(x is IPythonObject po) || !PythonTypeOps.TryInvokeUnaryOperator(DefaultContext.Default, po, "__int__", out value)) {
-                using IPythonBuffer buf = x.GetBufferNoThrow()
+                using PythonBuffer buf = x.GetBufferNoThrow()
                     ?? throw PythonOps.TypeErrorForBadInstance("int() argument must be a string, a bytes-like object or a number, not '{0}'", x);
 
                 var text = buf.AsReadOnlySpan().MakeString();

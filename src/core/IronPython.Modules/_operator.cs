@@ -396,8 +396,8 @@ types and lengths of a and b--but not their values.")]
                     throw PythonOps.TypeError("comparing strings with non-ASCII characters is not supported");
                 return CompareBytes(aBytes, bBytes);
             } else if (a is IBufferProtocol abp && b is IBufferProtocol bbp) {
-                using IPythonBuffer aBuf = abp.GetBuffer();
-                using IPythonBuffer bBuf = bbp.GetBuffer();
+                using PythonBuffer aBuf = abp.GetBuffer();
+                using PythonBuffer bBuf = bbp.GetBuffer();
                 if (aBuf.NumOfDims > 1 || bBuf.NumOfDims > 1) {
                     throw PythonOps.BufferError("Buffer must be single dimension");
                 }

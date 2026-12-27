@@ -23,16 +23,16 @@ namespace IronPython.Modules {
     /// A wrapper around allocated memory to ensure it gets released and isn't accessed
     /// when it could be finalized.
     /// </summary>
-    internal sealed class MemoryHolder : CriticalFinalizerObject, IDisposable {
+    internal sealed class MemoryHolder : CriticalFinalizerObject, IDisposable, IBufferOwner {
         private readonly IntPtr _data;
         private readonly bool _ownsData;
         private readonly int _size;
-        private readonly IPythonBuffer? _buffer;
+        private readonly PythonBuffer? _buffer;
         private readonly MemoryHandle _handle;
         private readonly MemoryHolder? _parent;
-        private bool _disposeRequested;
-        private bool _disposed;
-        private int _numChildren;
+        private volatile bool _disposeRequested;
+        private int _disposed; // 0 or 1
+        private int _numChildren; // number of memory holders and exported buffers that use the memory
         private PythonDictionary? _objects;
 
         /// <summary>
@@ -73,7 +73,7 @@ namespace IronPython.Modules {
             GC.SuppressFinalize(this);
             _data = data;
             _parent = parent;
-            parent._numChildren++;
+            Interlocked.Increment(ref parent._numChildren);
             _objects = parent._objects;
             _size = size;
         }
@@ -82,15 +82,13 @@ namespace IronPython.Modules {
         /// Creates a new MemoryHolder from a Python buffer
         /// that will be disposed on a call to <see cref="Dispose"/> or by the finalizer.
         /// </summary>
-        public MemoryHolder(IPythonBuffer buffer, int offset, int size) {
+        public MemoryHolder(PythonBuffer buffer, int offset, int size) {
             if (buffer.IsReadOnly) throw new ArgumentException("Buffer must be writable.");
-            if (!buffer.IsCContiguous()) throw new ArgumentException("Buffer must be c-contiguous.");
+            if (!buffer.IsCContiguous) throw new ArgumentException("Buffer must be c-contiguous.");
             if (size < 0) throw new ArgumentOutOfRangeException(nameof(size), size, "Non-negative number required.");
             if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset), offset, "Non-negative number required.");
 
-            int bufSize = buffer.NumBytes();
-            ReadOnlySpan<byte> memblock = buffer.AsSpan();
-            if (memblock.Length != bufSize) new ArgumentException("Invalid buffer.");
+            nint bufSize = buffer.NumBytes;
             if (size > bufSize - offset) throw new ArgumentException("Requested memory block exceeds buffer boundaries.");
 
 
@@ -104,9 +102,15 @@ namespace IronPython.Modules {
         /// Gets the address of the held memory.  The caller should ensure the MemoryHolder
         /// is always alive and not disposed as long as the address will continue to be accessed.
         /// </summary>
-        public IntPtr UnsafeAddress => !_disposed ? _data : IntPtr.Zero;
+        public IntPtr UnsafeAddress => _disposed == 0 ? _data : IntPtr.Zero;
 
         public int Size => _size;
+
+        /// <summary>
+        /// Indicates whether the memory has been allocated by this MemoryHolder,
+        /// as opposed to being a part of a larger block.
+        /// </summary>
+        internal bool OwnsData => _ownsData;
 
         /// <summary>
         /// Gets a list of objects which need to be kept alive for this MemoryHolder to be 
@@ -324,17 +328,30 @@ namespace IronPython.Modules {
             GC.KeepAlive(this);
         }
 
-        private void ReleaseChild() {
-            Debug.Assert(_numChildren >= 0);
-            _numChildren--;
+        /// <summary>
+        /// Defers freeing the memory until the matching call to <see cref="ReleaseChild"/>.
+        /// </summary>
+        internal void AddChild() {
+            Interlocked.Increment(ref _numChildren);
+            if (_disposeRequested) {
+                ReleaseChild();
+                throw new ObjectDisposedException(nameof(MemoryHolder));
+            }
+        }
+
+        // May be executed concurrently with Dispose(), AddChild(), or another ReleaseChild()
+        internal void ReleaseChild() {
+            int count = Interlocked.Decrement(ref _numChildren);
+            Debug.Assert(count >= 0);
             if (_disposeRequested) Dispose();
         }
 
+        void IBufferOwner.ReleaseBuffer(PythonBuffer buffer) => ReleaseChild();
+
         public void Dispose() {
             _disposeRequested = true;
-            if (!_disposed && _numChildren == 0) {
-                _disposed = true;
-
+            Interlocked.MemoryBarrier(); // either AddChild sees the request, or the new child is seen here
+            if (_numChildren == 0 && Interlocked.Exchange(ref _disposed, 1) == 0) {
                 if (_ownsData) {
                     Marshal.FreeHGlobal(_data);
                 }
@@ -348,9 +365,7 @@ namespace IronPython.Modules {
 
         [ReliabilityContract(Consistency.WillNotCorruptState, Cer.Success)]
         ~MemoryHolder() {
-            if (!_disposed) {
-                _disposed = true;
-
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) {
                 if (_ownsData) {
                     Marshal.FreeHGlobal(_data);
                 }

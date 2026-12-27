@@ -5,7 +5,6 @@
 #nullable enable
 
 using System;
-using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -31,10 +30,10 @@ namespace IronPython.Runtime {
         new bool Remove(object? item);
         void Reverse();
         Span<byte> AsByteSpan();
-        IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags);
+        PythonBuffer? GetBuffer(object exporter, BufferLayout layout, BufferFlags flags, bool throwOnError);
     }
 
-    internal class ArrayData<T> : ArrayData, IList<T>, IReadOnlyList<T> where T : struct {
+    internal class ArrayData<T> : ArrayData, IBufferOwner, IList<T>, IReadOnlyList<T> where T : struct {
         private T[] _items;
         private int _size;
         private PinnedHandle? _dataHandle;
@@ -94,13 +93,13 @@ namespace IronPython.Runtime {
             return _size - 1;
         }
 
-        public void AddRange(IPythonBuffer data) {
-            Debug.Assert(data.NumBytes() % Unsafe.SizeOf<T>() == 0);
-            int delta = data.NumBytes() / Unsafe.SizeOf<T>();
+        public void AddRange(PythonBuffer data) {
+            Debug.Assert(data.NumBytes % Unsafe.SizeOf<T>() == 0);
+            int delta = checked((int)(data.NumBytes / Unsafe.SizeOf<T>()));
             lock (this) {
                 CheckBuffer();
                 EnsureSize((long)_size + delta);
-                data.CopyTo(MemoryMarshal.AsBytes(_items.AsSpan(_size)));
+                data.CopyTo(MemoryMarshal.AsBytes(_items.AsSpan(_size, delta)));
                 _size += delta;
             }
         }
@@ -446,64 +445,23 @@ namespace IronPython.Runtime {
 
         private int _bufferCount = 0;
 
-        public IPythonBuffer GetBuffer(object owner, string format, BufferFlags flags) {
-            return new ArrayDataView(owner, format, this, flags);
+        public PythonBuffer? GetBuffer(object exporter, BufferLayout layout, BufferFlags flags, bool throwOnError) {
+            // the array and its size do not change as long as there are extant buffers, see CheckBuffer
+            lock (this) {
+                var buffer = PythonBuffer.FromArrayUnchecked(exporter, this, _items, 0, _size, layout, readOnly: false, flags, throwOnError);
+                if (buffer is not null) _bufferCount++;
+                return buffer;
+            }
+        }
+
+        void IBufferOwner.ReleaseBuffer(PythonBuffer buffer) {
+            lock (this) {
+                _bufferCount--;
+            }
         }
 
         internal void CheckBuffer() {
             if (_bufferCount > 0) throw PythonOps.BufferError("Existing exports of data: object cannot be re-sized");
-        }
-
-        private sealed class ArrayDataView : IPythonBuffer {
-            private readonly BufferFlags _flags;
-            private readonly ArrayData<T> _arrayData;
-            private readonly string _format;
-
-            public ArrayDataView(object owner, string format, ArrayData<T> arrayData, BufferFlags flags) {
-                Object = owner;
-                _format = format;
-                _arrayData = arrayData;
-                _flags = flags;
-                lock (_arrayData) {
-                    _arrayData._bufferCount++;
-                }
-            }
-
-            private bool _disposed = false;
-
-            public void Dispose() {
-                lock (_arrayData) {
-                    if (_disposed) return;
-                    _arrayData._bufferCount--;
-                    _disposed = true;
-                }
-            }
-
-            public object Object { get; }
-
-            public bool IsReadOnly => false;
-
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _arrayData.AsByteSpan();
-
-            public Span<byte> AsSpan() => _arrayData.AsByteSpan();
-
-            public MemoryHandle Pin() => _arrayData._items.AsMemory().Pin();
-
-            public int Offset => 0;
-
-            public string? Format => _flags.HasFlag(BufferFlags.Format)? _format : null;
-
-            public int ItemCount => _arrayData.Count;
-
-            public int ItemSize => Unsafe.SizeOf<T>();
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
         }
     }
 }

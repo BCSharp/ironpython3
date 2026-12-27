@@ -5,7 +5,6 @@
 #nullable enable
 
 using System;
-using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -41,7 +40,7 @@ namespace IronPython.Runtime {
         }
 
         public Bytes([NotNone] IBufferProtocol source) {
-            using IPythonBuffer buffer = source.GetBuffer(BufferFlags.FullRO);
+            using PythonBuffer buffer = source.GetBuffer(BufferFlags.FullRO);
             _bytes = buffer.ToArray();
         }
 
@@ -1289,54 +1288,8 @@ namespace IronPython.Runtime {
 
         #region IBufferProtocol Support
 
-        IPythonBuffer? IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError) {
-            if (flags.HasFlag(BufferFlags.Writable)) {
-                if (throwOnError) {
-                    throw PythonOps.BufferError("bytes object is not writable");
-                }
-                return null;
-            }
-            return new BytesView(this, flags);
-        }
-
-        private sealed class BytesView : IPythonBuffer {
-            private readonly BufferFlags _flags;
-            private readonly Bytes _exporter;
-
-            public BytesView(Bytes bytes, BufferFlags flags) {
-                _exporter = bytes;
-                _flags = flags;
-            }
-
-            public void Dispose() { }
-
-            public object Object => _exporter;
-
-            public bool IsReadOnly => true;
-
-            public ReadOnlySpan<byte> AsReadOnlySpan() => _exporter._bytes;
-
-            public Span<byte> AsSpan()
-                => throw new InvalidOperationException("bytes object is not writable");
-
-            public MemoryHandle Pin() => _exporter._bytes.AsMemory().Pin();
-
-            public int Offset => 0;
-
-            public string? Format => _flags.HasFlag(BufferFlags.Format) ? "B" : null;
-
-            public int ItemCount => _exporter._bytes.Length;
-
-            public int ItemSize => 1;
-
-            public int NumOfDims => 1;
-
-            public IReadOnlyList<int>? Shape => null;
-
-            public IReadOnlyList<int>? Strides => null;
-
-            public IReadOnlyList<int>? SubOffsets => null;
-        }
+        PythonBuffer? IBufferProtocol.GetBuffer(BufferFlags flags, bool throwOnError)
+            => PythonBuffer.FromArrayUnchecked(this, owner: null, _bytes, 0, _bytes.Length, BufferLayout.Bytes, readOnly: true, flags, throwOnError);
 
         #endregion
     }

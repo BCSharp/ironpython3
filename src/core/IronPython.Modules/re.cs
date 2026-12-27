@@ -508,7 +508,7 @@ namespace IronPython.Modules {
                 if (pattern is Bytes) {
                     switch (@string) {
                         case IBufferProtocol bufferProtocol:
-                            using (IPythonBuffer buf = bufferProtocol.GetBuffer()) {
+                            using (PythonBuffer buf = bufferProtocol.GetBuffer()) {
                                 str = buf.AsReadOnlySpan().MakeString();
                             }
                             break;
@@ -546,7 +546,7 @@ namespace IronPython.Modules {
                 if (pattern is Bytes) {
                     switch (repl) {
                         case IBufferProtocol bufferProtocol:
-                            using (IPythonBuffer buf = bufferProtocol.GetBuffer()) {
+                            using (PythonBuffer buf = bufferProtocol.GetBuffer()) {
                                 str = buf.AsReadOnlySpan().MakeString();
                             }
                             break;

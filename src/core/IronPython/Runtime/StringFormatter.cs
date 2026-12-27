@@ -713,7 +713,7 @@ namespace IronPython.Runtime {
                 AppendString(StringOps.Latin1Encoding.GetString(bytes.UnsafeByteArray));
             } else if (_opts.Value is IBufferProtocol bufferProtocol) {
                 using var buffer = bufferProtocol.GetBuffer(BufferFlags.FullRO);
-                var span = buffer.IsCContiguous() ? buffer.AsReadOnlySpan() : buffer.ToArray();
+                var span = buffer.IsCContiguous ? buffer.AsReadOnlySpan() : buffer.ToArray();
                 AppendString(StringOps.Latin1Encoding.GetString(span));
             } else {
                 throw PythonOps.TypeError($"%b requires a bytes-like object, or an object that implements __bytes__, not '{PythonOps.GetPythonTypeName(_opts.Value)}'");

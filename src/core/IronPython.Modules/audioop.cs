@@ -26,7 +26,7 @@ namespace IronPython.Modules {
             }
 
             using var buffer = fragment.GetBuffer();
-            if (buffer.NumBytes() % width != 0) {
+            if (buffer.NumBytes % width != 0) {
                 throw PythonExceptions.CreateThrowable(error(context), "not a whole number of frames");
             }
 
