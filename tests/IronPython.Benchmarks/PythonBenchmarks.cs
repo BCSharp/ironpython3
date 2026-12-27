@@ -41,6 +41,7 @@ public abstract class PythonBenchmarksBase {
     private Action _run = null!;
 
     protected void Setup(string prologue, string body) {
+        SelfCheck.VerifyVariant();
         ScriptEngine engine = Python.CreateEngine(new Dictionary<string, object> { ["CompilationThreshold"] = 0 });
         ScriptScope scope = engine.CreateScope();
         engine.Execute(Prologue, scope);
