@@ -2,7 +2,9 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
+using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 using BenchmarkDotNet.Attributes;
 
@@ -32,6 +34,10 @@ public class SmallBenchmarks {
 
     [Benchmark]
     public ulong Sum() => VariantAdapter.Sum(_obj);
+
+    // The objects are contiguous, but the consumer does not rely on it.
+    [Benchmark]
+    public ulong SumAnyLayout() => VariantAdapter.SumStrided(_obj);
 
     [Benchmark]
     public int ReadInt32() => VariantAdapter.ReadInt32(_obj, 8);
@@ -99,6 +105,27 @@ public class LargeBenchmarks {
     public ulong Sum() => VariantAdapter.Sum(_obj!);
 }
 
+#if NET
+/// <summary>
+///   Buffers used by <c>System.Numerics.Tensors</c>, with and without copying the data.
+/// </summary>
+public class TensorBenchmarks {
+    private IBufferProtocol _obj = null!;
+
+    [Params("float16", "float64x64", "float64x64 rows")]
+    public string Layout { get; set; } = "float16";
+
+    [GlobalSetup]
+    public void Setup() => _obj = Exporters.Create(Layout);
+
+    [Benchmark]
+    public float SumWrapped() => VariantTensors.Sum(_obj);
+
+    [Benchmark]
+    public object Copy() => VariantTensors.Copy(_obj);
+}
+#endif
+
 internal static class Exporters {
     public static readonly long LargeSize = 9L << 28; // 2.25 GiB
 
@@ -124,7 +151,13 @@ internal static class Exporters {
             // two-dimensional, every other row of 64 bytes, that is 512 bytes in 8 contiguous runs
             case "rows": return Slice(new MemoryView(new Bytes(Data(1024))).cast("B", PythonOps.MakeTuple(16, 64)), step: 2);
 
-            default: throw new System.ArgumentException(name);
+            // numbers 0, 1, 2... as float
+            case "float16": return new MemoryView(new Bytes(Floats(16))).cast("f");
+            case "float16 reversed": return Slice(new MemoryView(new Bytes(Floats(16))).cast("f"), step: -1);
+            case "float64x64": return new MemoryView(new Bytes(Floats(64 * 64))).cast("f", PythonOps.MakeTuple(64, 64));
+            case "float64x64 rows": return Slice(new MemoryView(new Bytes(Floats(64 * 64))).cast("f", PythonOps.MakeTuple(64, 64)), step: 2);
+
+            default: throw new ArgumentException(name);
         }
     }
 
@@ -136,6 +169,13 @@ internal static class Exporters {
 
     private static MemoryView Slice(MemoryView view, int step)
         => (MemoryView)view[new Slice(null, null, step)]!;
+
+    public static byte[] Floats(int count) {
+        var data = new byte[count * sizeof(float)];
+        Span<float> items = MemoryMarshal.Cast<byte, float>(data.AsSpan());
+        for (int i = 0; i < count; i++) items[i] = i;
+        return data;
+    }
 
     private static byte[] Data(int length) {
         var data = new byte[length];

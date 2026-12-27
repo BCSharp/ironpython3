@@ -22,7 +22,7 @@ shards=(
     "memoryview mmap hashlib test_hash zlib bz2 codecs marshal audioop test_file test_int test_long NativeSpan"
 )
 
-if [[ $framework == net4* ]]; then
+if [[ $framework == net4* && ${OS:-} != Windows_NT ]]; then
     command=(mono "$bin/IronPython.Tests.exe")
     runconfig="<DisableAppDomain>true</DisableAppDomain>" # Mono can segfault in AppDomain.Unload
 else
@@ -53,6 +53,7 @@ for i in "${!shards[@]}"; do
         # Suites use fixed names of temporary files, so parallel runs must not share the directory.
         # The path has to be short, because Unix domain sockets created there are limited to about 100 characters.
         export TMPDIR="${SUITES_TMP:-/tmp}/$(basename "$root")-$framework-$i/"
+        export TMP="$TMPDIR" TEMP="$TMPDIR" # used on Windows
         mkdir -p "$TMPDIR"
         cd "$root" && "${command[@]}" --filter "$filter" --settings "$logs/runsettings.xml" \
             --output Detailed --no-progress --results-directory "$logs" > "$logs/$i.log" 2>&1

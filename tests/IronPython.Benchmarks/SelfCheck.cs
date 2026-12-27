@@ -3,6 +3,10 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+#if NET
+using System.Numerics.Tensors;
+#endif
+using System.Runtime.InteropServices;
 
 using IronPython.Runtime;
 
@@ -16,7 +20,7 @@ internal static class SelfCheck {
     private static int _failures;
 
     public static int Run() {
-        Console.WriteLine($"Design variant: {VariantAdapter.Name}");
+        Console.WriteLine($"Design variant: {VariantAdapter.Name}, {RuntimeInformation.FrameworkDescription}, {IntPtr.Size * 8}-bit");
 
         byte[] data = new byte[1024];
         for (int i = 0; i < data.Length; i++) data[i] = (byte)i;
@@ -44,12 +48,34 @@ internal static class SelfCheck {
         array.append(1); // throws BufferError if a buffer has not been released
         CheckThrows("bytes16", "Fill", () => VariantAdapter.Fill(Exporters.Create("bytes16"), 1));
 
+#if NET
+        CheckTensors();
+#endif
         CheckNative(16);
         if (VariantAdapter.SupportsLarge) CheckNative(Exporters.LargeSize);
 
         Console.WriteLine(_failures == 0 ? "All checks passed" : $"{_failures} check(s) failed");
         return _failures == 0 ? 0 : 1;
     }
+
+#if NET
+    private static void CheckTensors() {
+        Check("float16", "tensor sum", VariantTensors.Sum(Exporters.Create("float16")), 120f);
+        Check("float64x64", "tensor sum", VariantTensors.Sum(Exporters.Create("float64x64")), 4096f * 4095 / 2);
+        Check("float64x64 rows", "tensor sum", VariantTensors.Sum(Exporters.Create("float64x64 rows")), 4127744f);
+
+        Tensor<float> copy = VariantTensors.Copy(Exporters.Create("float64x64 rows"));
+        Check("float64x64 rows", "tensor copy", $"{copy.Rank}: {copy.Lengths[0]}x{copy.Lengths[1]}, {copy[1, 2]}", "2: 32x64, 130");
+        Check("float16 reversed", "tensor copy", VariantTensors.Copy(Exporters.Create("float16 reversed"))[0], 15f);
+        CheckThrows("float16 reversed", "tensor sum", () => VariantTensors.Sum(Exporters.Create("float16 reversed"))); // not supported by tensors
+        CheckThrows("float16", "tensor of int", () => VariantTensors.Inspect<int>(Exporters.Create("float16")));
+        CheckThrows("bytes16", "writable tensor", () => VariantTensors.Fill<byte>(Exporters.Create("bytes16"), 1));
+
+        ByteArray array = Exporters.NewByteArray(new byte[64]);
+        VariantTensors.Fill(new MemoryView(array).cast("f"), 2f);
+        Check("bytearray64", "tensor fill", VariantTensors.Sum(new MemoryView(array).cast("f")), 32f);
+    }
+#endif
 
     private static void CheckNative(long size) {
         string name = $"native {size}";
@@ -67,6 +93,9 @@ internal static class SelfCheck {
         if (size <= int.MaxValue || VariantAdapter.SupportsLargeMemoryView) {
             using IDisposable view = new MemoryView(block);
             Check(name, "memoryview", VariantAdapter.AcquireRelease((IBufferProtocol)view), size);
+#if NET
+            Check(name, "tensor", VariantTensors.Inspect<byte>(block), (size, (byte)1));
+#endif
         }
     }
 
