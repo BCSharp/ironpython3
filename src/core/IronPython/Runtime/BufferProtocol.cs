@@ -386,16 +386,44 @@ namespace IronPython.Runtime {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ReadOnlySpan<byte> GetLargeSpan(IPythonBuffer buffer, nint offset, int length) {
-            // Tensors reject the position just past the end, even if no data is requested.
-            if (length == 0 && offset == buffer.MemoryLength) return default;
-            return buffer.AsReadOnlyTensorSpan().GetSpan([offset], length);
+            ReadOnlyTensorSpan<byte> memory = buffer.AsReadOnlyTensorSpan();
+            CheckRange(offset, length, memory.FlattenedLength);
+#if NET
+            // Not memory.GetSpan([offset], length), which takes much longer, because it supports tensors of any shape.
+            if (!memory.IsDense) ThrowNotContiguous();
+            return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref Unsafe.AsRef(in TensorMarshal.GetReference(memory)), offset), length);
+#else
+            return length == 0 ? default : memory.GetSpan([offset], length);
+#endif
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Span<byte> GetLargeWritableSpan(IPythonBuffer buffer, nint offset, int length) {
-            if (length == 0 && offset == buffer.MemoryLength) return default;
-            return buffer.AsTensorSpan().GetSpan([offset], length);
+            TensorSpan<byte> memory = buffer.AsTensorSpan();
+            CheckRange(offset, length, memory.FlattenedLength);
+#if NET
+            if (!memory.IsDense) ThrowNotContiguous();
+            return MemoryMarshal.CreateSpan(ref Unsafe.Add(ref TensorMarshal.GetReference(memory), offset), length);
+#else
+            return length == 0 ? default : memory.GetSpan([offset], length);
+#endif
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void CheckRange(nint offset, int length, nint total) {
+            if ((nuint)offset > (nuint)total) ThrowArgumentOutOfRange(nameof(offset));
+            if ((nuint)length > (nuint)(total - offset)) ThrowArgumentOutOfRange(nameof(length));
+        }
+
+        [DoesNotReturn]
+        private static void ThrowArgumentOutOfRange(string paramName)
+            => throw new ArgumentOutOfRangeException(paramName);
+
+#if NET
+        [DoesNotReturn]
+        private static void ThrowNotContiguous()
+            => throw new InvalidOperationException("buffer memory is not contiguous");
+#endif
 
 #if NET
         /// <summary>

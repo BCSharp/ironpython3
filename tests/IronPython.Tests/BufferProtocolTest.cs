@@ -40,10 +40,18 @@ namespace IronPythonTest {
 
             public object Object => this;
             public bool IsReadOnly => false;
-            public nint MemoryLength => _data.Length;
+            public nint MemoryLength => HasGaps ? checked((nint)LargeSize) : _data.Length;
             public ReadOnlySpan<byte> AsReadOnlySpan() => _data;
             public Span<byte> AsSpan() => _data;
-#if !NET // no default interface methods
+            /// <summary>
+            /// Whether to violate the protocol: pretend to be large, and provide every other byte as the memory.
+            /// </summary>
+            public bool HasGaps { get; set; }
+
+#if NET
+            public ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => HasGaps ? new(_data, [_data.Length / 2], [2]) : new(_data);
+            public TensorSpan<byte> AsTensorSpan() => HasGaps ? new(_data, [_data.Length / 2], [2]) : new(_data);
+#else
             public ReadOnlyTensorSpan<byte> AsReadOnlyTensorSpan() => new(_data);
             public TensorSpan<byte> AsTensorSpan() => new(_data);
 #endif
@@ -212,8 +220,14 @@ namespace IronPythonTest {
                 Assert.That(buffer.AsReadOnlySpan(last - 1, 2).ToArray(), Is.EqualTo(new byte[] { 41, 42 }));
                 Assert.That(buffer.AsReadOnlySpan(last + 1, 0).IsEmpty, Is.True);
                 Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsReadOnlySpan(last, 2));
-                Assert.Throws<IndexOutOfRangeException>(() => buffer.AsReadOnlySpan(last + 1, 1));
-                Assert.Throws<IndexOutOfRangeException>(() => buffer.AsReadOnlySpan(-1, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsReadOnlySpan(last + 1, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsReadOnlySpan(last + 2, 0));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsReadOnlySpan(-1, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsReadOnlySpan(1, -1));
+                Assert.That(buffer.AsSpan(last + 1, 0).IsEmpty, Is.True);
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsSpan(last, 2));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsSpan(-1, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => buffer.AsSpan(1, -1));
 
                 long total = 0;
                 int count = 0;
@@ -226,6 +240,16 @@ namespace IronPythonTest {
             }
             Assert.That(block.Exports, Is.EqualTo(0));
         }
+
+#if NET
+        [Test]
+        public void Buffer_LargeMemoryWithGapsIsRejected() {
+            if (IntPtr.Size < 8) Assert.Ignore("requires a 64-bit process");
+            var buffer = new TestBuffer(new byte[256]) { HasGaps = true };
+            Assert.Throws<InvalidOperationException>(() => buffer.AsReadOnlySpan(0, 4));
+            Assert.Throws<InvalidOperationException>(() => buffer.AsSpan(0, 4));
+        }
+#endif
 
         [Test]
         public void Buffer_LargeStridedMemory() {
