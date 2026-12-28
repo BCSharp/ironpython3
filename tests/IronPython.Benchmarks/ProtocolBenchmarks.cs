@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 using BenchmarkDotNet.Attributes;
 
@@ -93,6 +94,15 @@ public class LargeBenchmarks {
     public void Setup() {
         _obj = new NativeBlock(checked((nint)Benchmarks.Exporters.LargeSize));
         VariantAdapter.Fill(_obj, 1); // touch the pages
+
+        // The operations are too few and too long for the warmup done by BenchmarkDotNet: the JIT would
+        // replace the code in the middle of the measurement, so do it now. Its delay is 100 ms.
+        using var small = new NativeBlock(4096);
+        VariantAdapter.Fill(small, 1);
+        for (int round = 0; round < 10; round++) {
+            for (int i = 0; i < 1000; i++) VariantAdapter.Sum(small);
+            Thread.Sleep(200);
+        }
     }
 
     [GlobalCleanup]
@@ -118,8 +128,9 @@ public class TensorBenchmarks {
     [GlobalSetup]
     public void Setup() => _obj = Exporters.Create(Layout);
 
+    // Not a calculation on the tensor: its time depends on the library, and varies between processes.
     [Benchmark]
-    public float SumWrapped() => VariantTensors.Sum(_obj);
+    public (long Length, float Last) Wrap() => VariantTensors.Inspect<float>(_obj);
 
     [Benchmark]
     public object Copy() => VariantTensors.Copy(_obj);
