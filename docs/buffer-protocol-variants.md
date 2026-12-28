@@ -2,7 +2,7 @@
 
 This compares six working prototypes for [#2085](https://github.com/IronLanguages/ironpython3/issues/2085). Each one lives on its own branch, was written to the same scope, and was checked with the same tests and benchmarks.
 
-**Recommendation: design A.** `IPythonBuffer` becomes `nint`-based in place and exposes a new `NativeSpan<byte>`; `AsSpan()` and `AsReadOnlySpan()` stay as checked helpers. On .NET 11, A and B cost the least on small buffers among the designs that support everything, and both stay fast beyond 2 GB. The choice between those two is about ease of use: in A, memory of any size is one value that can be sliced, passed on, wrapped as a tensor, and read or written in chunks. Eight changes are proposed [below](#what-to-change-in-a-before-merging).
+**Recommendation: design A.** `IPythonBuffer` becomes `nint`-based in place and exposes a new `NativeSpan<byte>`; `AsSpan()` and `AsReadOnlySpan()` stay as checked helpers. On .NET 11, A and B cost the least on small buffers among the designs that support everything, and both stay fast beyond 2 GB. The choice between those two is about ease of use: in A, memory of any size is one value that can be sliced, passed on, wrapped as a tensor, and read or written in chunks. Seven changes are proposed [below](#what-to-change-in-a-before-merging).
 
 - **B is a close second**, see the [detailed comparison](#a-and-b-in-detail). It is easier to maintain, and the better choice if a new public span type is not wanted. It is also the safer start in case of doubt: `NativeSpan` can be added to B later without breaking anything, but cannot be removed from A once published.
 - **Choose C if external exporters must keep working without a rebuild.** It is nearly as fast as A, but has two of everything.
@@ -140,13 +140,15 @@ Existing calls to `AsSpan()` and `AsReadOnlySpan()` all compiled unchanged.
 
 ```csharp
 // random access                                          // streaming
-var span = buffer.AsReadOnlyNativeSpan();                 foreach (var chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks())
+var span = buffer.AsReadOnlyNativeSpan();                 foreach (var chunk in buffer.EnumerateData())
 var item = span.AsReadOnlySpan(offset, size);                 Process(chunk);
 ```
 
 - `NativeSpan` is a new public type to maintain, with two implementations: a `ref` field on .NET 10 and 11, and `Span` plus pointer arithmetic elsewhere.
 - An object that is too large is reported when the span is requested, not in `GetBuffer()`. A consumer that forgets `using` leaves the object locked.
-- There are two methods named `EnumerateChunks`, and the one of the span is only correct for contiguous data. Renaming the other one is proposed [below](#what-to-change-in-a-before-merging).
+- Data can be enumerated in two ways, and only one of them is correct for any layout. `buffer.EnumerateData()` returns the data. `NativeSpan.EnumerateChunks()` returns all of the memory, because a span knows nothing about the layout, and for a strided buffer that includes the gaps.
+  - Mixing them up is harmless for consumers that do not request `BufferFlags.Strides`, since they never get a strided buffer. The others would silently process wrong data.
+  - Both methods were originally named `EnumerateChunks`. The one of the buffer was renamed to make the mistake less likely, and `hashlib`, `crc32` and `FileIO.write` now use it, except for `hashlib` and `FileIO.write` on .NET Framework, which copy the data through arrays. It costs 2.4 ns more per buffer than enumerating the span, regardless of the size.
 
 ### B: windowed spans in place
 
@@ -220,15 +222,11 @@ The two designs differ in what an exporter promises. In A, it hands over its who
    - Existing code keeps its meaning. With `NumBytes()` returning `nint`, two calls in `_codecs.cs` still compiled but would have passed `System.IntPtr` to Python. A, B and F all ran into this.
    - It removes most of the forced edits in consumers.
 2. **Keep `AsSpan()` and `AsReadOnlySpan()` as members of `IPythonBuffer`**, implemented by the base class. Together with the first change, simple consumers compiled against today's assemblies should keep working.
-3. **Rename `buffer.EnumerateChunks()` to `buffer.EnumerateData()`.** In the prototype, two methods have the same name:
-   - The one of the buffer returns its data in any layout. The one of `NativeSpan` returns all of the memory, because a span knows nothing about the layout. For a strided buffer, that includes the gaps.
-   - Mixing them up is harmless for consumers that do not request `BufferFlags.Strides`, since they never get a strided buffer. The others would silently process wrong data.
-   - Eight calls in the product code are affected, five of the buffer's method and three of the span's. The latter, in `hashlib`, `crc32` and `FileIO.write`, should use `EnumerateData()` too, so that the safe method is the usual one. It costs 2.4 ns more per buffer, regardless of the size.
-4. **Add `AsReadOnlySpan(nint start, int length)` and `AsSpan(nint start, int length)` as extension methods**, for consumers that need only one part.
-5. **Take the base class for unmanaged memory from B**, so that external exporters write no pointer arithmetic. Keep the general base class open to them.
-6. **Share one buffer among memoryviews, as in D.**
-7. **Find out why E copies strided data more than twice as fast** (0.5 µs instead of 1.2 µs for `mv[::2].tobytes()`), and take that over. Copying single-byte runs without a call is part of it, but D does that too and gains little.
-8. **Fix `MemoryView.Pin()`**, see the first bug below.
+3. **Add `AsReadOnlySpan(nint start, int length)` and `AsSpan(nint start, int length)` as extension methods**, for consumers that need only one part.
+4. **Take the base class for unmanaged memory from B**, so that external exporters write no pointer arithmetic. Keep the general base class open to them.
+5. **Share one buffer among memoryviews, as in D.**
+6. **Find out why E copies strided data more than twice as fast** (0.5 µs instead of 1.2 µs for `mv[::2].tobytes()`), and take that over. Copying single-byte runs without a call is part of it, but D does that too and gains little.
+7. **Fix `MemoryView.Pin()`**, see the first bug below.
 
 ## Decisions for the maintainers
 
@@ -262,6 +260,7 @@ These exist in the code that all branches start from (ad6afc91) and were reprodu
 - The results of F beyond 2 GB were measured in a third run, together with A as a control, after F stopped using `GetSpan`. A was within 3% of its earlier results there. Buffers up to 2 GB do not use the changed code, so the results of F for them are from the earlier runs. Repeating some of them gave the same results on .NET 10, and up to 10% slower ones on .NET 11.
 - The benchmarks of 1–64 MB of data were not run on .NET 10. An earlier round there showed no differences between the designs.
 - `Tensor.Sum` and the other operations on tensors were compared with a separate small program.
+- The benchmarks of A were run before `buffer.EnumerateData()` got its name, and before `hashlib`, `crc32` and `FileIO.write` started using it. Benchmarks of these three functions would now take about 2.4 ns longer per call. The others are not affected.
 - The numbers in the [comparison of A and B](#a-and-b-in-detail), and the cost of `EnumerateData()`, come from small separate programs on .NET 11, each run in three processes. Compatibility was tested by running a program compiled against today's assemblies with those of A and B.
 - **Not measured: Windows, x64, and .NET Framework.** Windows on x64 returns 16-byte structs through memory instead of registers. This applies to `NativeSpan` as well as to `Span`, so all designs are likely to be affected.
 
