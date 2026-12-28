@@ -130,7 +130,7 @@ public class TensorBenchmarks {
 
     // Not a calculation on the tensor: its time depends on the library, and varies between processes.
     [Benchmark]
-    public (long Length, float Last) Wrap() => VariantTensors.Inspect<float>(_obj);
+    public (long Length, float First) Wrap() => VariantTensors.Wrap(_obj);
 
     [Benchmark]
     public object Copy() => VariantTensors.Copy(_obj);
