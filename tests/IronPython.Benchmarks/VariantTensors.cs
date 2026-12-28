@@ -51,6 +51,12 @@ internal static class VariantTensors {
         return TensorBridge.Create(items, [.. buffer.Shape ?? []]);
     }
 
+    public static (long Length, float First) Wrap(IBufferProtocol obj) {
+        using IPythonNativeBuffer buffer = obj.GetNativeBuffer(BufferFlags.FullRO);
+        ReadOnlyTensorSpan<float> tensor = buffer.AsReadOnlyTensorSpan<float>();
+        return (tensor.FlattenedLength, tensor.GetPinnableReference());
+    }
+
     public static float Sum(IBufferProtocol obj) {
         using IPythonNativeBuffer buffer = obj.GetNativeBuffer(BufferFlags.FullRO);
         return Tensor.Sum(buffer.AsReadOnlyTensorSpan<float>());
