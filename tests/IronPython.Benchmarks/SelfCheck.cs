@@ -83,6 +83,9 @@ internal static class SelfCheck {
         Check("float64x64", "tensor sum", VariantTensors.Sum(Exporters.Create("float64x64")), 4096f * 4095 / 2);
         Check("float64x64 rows", "tensor sum", VariantTensors.Sum(Exporters.Create("float64x64 rows")), 4127744f);
 
+        Check("float16", "tensor wrap", VariantTensors.Wrap(Exporters.Create("float16")), (16L, 0f));
+        Check("float64x64 rows", "tensor wrap", VariantTensors.Wrap(Exporters.Create("float64x64 rows")), (32L * 64, 0f));
+
         Tensor<float> copy = VariantTensors.Copy(Exporters.Create("float64x64 rows"));
         Check("float64x64 rows", "tensor copy", $"{copy.Rank}: {copy.Lengths[0]}x{copy.Lengths[1]}, {copy[1, 2]}", "2: 32x64, 130");
         Check("float16 reversed", "tensor copy", VariantTensors.Copy(Exporters.Create("float16 reversed"))[0], 15f);
