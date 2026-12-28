@@ -599,12 +599,21 @@ namespace IronPython.Runtime {
         public static bool SequenceEqual<T>(this ReadOnlyNativeSpan<T> span, ReadOnlyNativeSpan<T> other) where T : unmanaged, IEquatable<T> {
             if (span.Length != other.Length) return false;
 
-            nint offset = 0;
-            foreach (ReadOnlySpan<T> chunk in span.EnumerateChunks()) {
-                if (!chunk.SequenceEqual(other.AsReadOnlySpan(offset, chunk.Length))) return false;
-                offset += chunk.Length;
+            // The loop over chunks is kept out of this method. If the comparison is inlined inside of that loop,
+            // the JIT of .NET 11 generates substantially slower code for it.
+            return span.Length <= int.MaxValue
+                ? span.AsReadOnlySpan().SequenceEqual(other.AsReadOnlySpan())
+                : SequenceEqualInChunks(span, other);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static bool SequenceEqualInChunks(ReadOnlyNativeSpan<T> span, ReadOnlyNativeSpan<T> other) {
+                nint offset = 0;
+                foreach (ReadOnlySpan<T> chunk in span.EnumerateChunks()) {
+                    if (!chunk.SequenceEqual(other.AsReadOnlySpan(offset, chunk.Length))) return false;
+                    offset += chunk.Length;
+                }
+                return true;
             }
-            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
