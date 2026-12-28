@@ -2,13 +2,13 @@
 
 This compares six working prototypes for [#2085](https://github.com/IronLanguages/ironpython3/issues/2085). Each one lives on its own branch, was written to the same scope, and was checked with the same tests and benchmarks.
 
-**Recommendation: design A.** `IPythonBuffer` becomes `nint`-based in place and exposes a new `NativeSpan<byte>`; `AsSpan()` and `AsReadOnlySpan()` stay as checked helpers. On .NET 11, A and B cost the least on small buffers among the designs that support everything, and both stay fast beyond 2 GB. The choice between those two is about ease of use: in A, memory of any size is one value that can be sliced, passed on, wrapped as a tensor, and read or written in chunks. Five changes are proposed [below](#what-to-change-in-a-before-merging).
+**Recommendation: design A.** `IPythonBuffer` becomes `nint`-based in place and exposes a new `NativeSpan<byte>`; `AsSpan()` and `AsReadOnlySpan()` stay as checked helpers. On .NET 11, A and B cost the least on small buffers among the designs that support everything, and both stay fast beyond 2 GB. The choice between those two is about ease of use: in A, memory of any size is one value that can be sliced, passed on, wrapped as a tensor, and read or written in chunks. Eight changes are proposed [below](#what-to-change-in-a-before-merging).
 
-- **B is a close second.** It is the better choice if a new public span type is not wanted, and it needs less code for .NET Framework than the other designs with full support.
+- **B is a close second**, see the [detailed comparison](#a-and-b-in-detail). It is easier to maintain, and the better choice if a new public span type is not wanted. It is also the safer start in case of doubt: `NativeSpan` can be added to B later without breaking anything, but cannot be removed from A once published.
 - **Choose C if external exporters must keep working without a rebuild.** It is nearly as fast as A, but has two of everything.
 - **F works on .NET Framework after all**, with a small stand-in for `TensorSpan`. It still comes behind A and B: reading a value beyond 2 GB takes about twice as long, and its built-in support for tensors is slower than a small helper on top of A.
 
-These results are from macOS on ARM64. They should be [repeated on Windows and x64](#repeating-the-measurements-on-windows) before the decision, mainly for A.
+These results are from macOS on ARM64. They should be [repeated on Windows and x64](#repeating-the-measurements-on-windows) before the decision.
 
 ## Goals
 
@@ -42,7 +42,7 @@ Times are for .NET 11.
 | `struct`, `crc32`, `hashlib`, file write over 2 GB | yes | yes | yes | yes | yes | yes |
 | `memoryview` over 2 GB | yes | yes | yes | yes | **no** | yes |
 | Existing external exporters | need changes | need changes | work | need a rewrite | work | need changes |
-| Existing external consumers | rebuild, small edits | rebuild, small edits | work | rebuild, rename types | work | rebuild, small edits |
+| Existing external consumers | rebuild, small edits | rebuild, small edits; work if they only use spans | work | rebuild, rename types | work | rebuild, small edits |
 | Consumer files here changed only because of the API | 7 | 6 | 0 | 15 | 0 | 5 |
 | Product code changed, lines | +820 −454 | +1186 −482 | +1061 −411 | +1610 −1275 | +872 −294 | +1073 −383 |
 | ... plus the shared `NativeSpan.cs` | +644 | | +644 | +644 | | |
@@ -124,7 +124,7 @@ It is also much faster than the operations on tensors, which is a property of th
 
 **All six designs work, including with an `mmap` over 2 GB**, apart from the `memoryview` in E. The speed was not measured, because on this machine the code runs on Mono.
 
-**Managed arrays over 2 GB work in B and D only**, which pin the array. The other designs raise `OverflowError`; A, C and F could pin it as well. This hardly matters in practice: .NET Framework creates such arrays only if the configuration of the program contains `gcAllowVeryLargeObjects`, and that of `ipy.exe` does not.
+**Managed arrays over 2 GB work in B and D only**, which access them in parts that fit in a regular span. The other designs raise `OverflowError`. A, C and F would have to pin the array, because their spans over the whole memory need an address that does not change. This hardly matters in practice: .NET Framework creates such arrays only if the configuration of the program contains `gcAllowVeryLargeObjects`, and that of `ipy.exe` does not.
 
 - **E** needs no code of its own, and **B** needs the least of the others.
 - **A, C and D** share 26 lines in `NativeSpan`. The rest is in places where .NET 10 has a method that takes a span, and .NET Framework does not.
@@ -146,7 +146,7 @@ var item = span.AsReadOnlySpan(offset, size);                 Process(chunk);
 
 - `NativeSpan` is a new public type to maintain, with two implementations: a `ref` field on .NET 10 and 11, and `Span` plus pointer arithmetic elsewhere.
 - An object that is too large is reported when the span is requested, not in `GetBuffer()`. A consumer that forgets `using` leaves the object locked.
-- Streaming through the span is only correct for contiguous data. `buffer.EnumerateChunks()` handles any layout.
+- There are two methods named `EnumerateChunks`, and the one of the span is only correct for contiguous data. Renaming the other one is proposed [below](#what-to-change-in-a-before-merging).
 
 ### B: windowed spans in place
 
@@ -179,13 +179,56 @@ var item = span.AsReadOnlySpan(offset, size);                 Process(chunk);
 - It makes `System.Numerics.Tensors` a dependency of IronPython and a part of its public interface.
 - It needs the stand-in on .NET Framework. External exporters built for that framework have to implement both methods that return tensors.
 
+## A and B in detail
+
+The two designs differ in what an exporter promises. In A, it hands over its whole memory as one value. In B, it answers requests for parts of up to 2 GB. For consumers, each API can be added on top of the other as a one-line extension method, and was in a test: reading in a loop then costs the same as in the other design, and getting a `NativeSpan` this way in B adds about 1 ns.
+
+| | A | B | Better |
+|---|---|---|---|
+| Where the complexity is | One general-purpose type, `NativeSpan`, with separate code for .NET and .NET Framework (644 lines) | Two base classes for exporters (361 lines), and window methods in every exporter that does not use them | B, slightly |
+| Lines added that use `Unsafe` or `MemoryMarshal` | 27 | 16 | B |
+| `#if` directives added | 20 | 3 | B |
+| Public and protected members of the protocol (today 31) | 100, of which 49 belong to `NativeSpan` | 84 | B |
+| Members of `IPythonBuffer` (today 13) | 13 | 16 | A |
+| Bounds checks | In the type, so an exporter cannot forget them | Up to each exporter, unless it uses a base class | A |
+| 1024 small reads from one unmanaged buffer | 0.4 µs | 1.7 µs | A |
+| Use after `Dispose()` | Detected only when the span is requested | Detected for every window of unmanaged memory | B |
+| Consumers compiled against today's assemblies | `AsSpan()` and `AsReadOnlySpan()` throw `MissingMethodException` | Both work | B |
+
+- **Small reads** cost more in B because each one is an interface call that repeats the checks. A consumer can avoid that by slicing a larger window. Python code does not notice the difference.
+- **Compiled consumers** that use `NumBytes()` or `ItemCount` fail in both designs, and so do all compiled exporters.
+
+**Extensibility**
+
+- **Tensors** fit A better: a `NativeSpan` provides the reference and the full length that a tensor needs. B has to extend its first window.
+- **Indirect buffers** (`SubOffsets`) are supported by neither. The work is about the same: the chunk enumerator and `memoryview`. A can describe a row over 2 GB as one value.
+- **Memory-mapped files** work in both, including files larger than the physical memory. The operating system reserves addresses for the whole file, and loads its pages when they are accessed.
+- **Files mapped piece by piece** cannot be exported in A, which needs one continuous range of addresses. The methods of B would allow it, but it would gain little: spans are not released, so the exporter would have to keep all pieces mapped until `Dispose()`. A separate buffer for each piece, as in E, suits this better.
+- **New kinds of exporters** can use the base class of A. Those of B support only pointers and `Memory<T>`; any other exporter has to implement all 16 members and its own bounds checks. Opening the base class would solve this.
+- **New members of `IPythonBuffer`** would break exporters in both designs, because .NET Framework does not support default implementations in interfaces. Exporters should therefore derive from the base class.
+
+**`Shape` and `Strides` are spans in A and lists in B.** This is not a part of the designs, and either one could use the other form. Spans are proposed for the final version:
+
+- Reading a list takes an interface call per value. A span can also be passed to a tensor directly, while B copies the lists first.
+- A consumer cannot modify the data of the exporter. A list that is in fact an array can be cast back to it.
+- The price is that an exporter has to store the values in memory, so `ctypes` converts its shape once per buffer. "Not reported" and "no dimensions" both become an empty span, and `NumOfDims` tells them apart.
+
 ## What to change in A before merging
 
-1. **Keep `int NumBytes()` as a checked method and add `nint NativeNumBytes()`.** With `NumBytes()` returning `nint`, two calls in `_codecs.cs` still compiled but would have passed `System.IntPtr` to Python. A, B and F all ran into this. The change also removes most of the forced edits in consumers.
-2. **Take the base class for unmanaged memory from B**, so that external exporters write no pointer arithmetic.
-3. **Share one buffer among memoryviews, as in D.**
-4. **Find out why E copies strided data more than twice as fast** (0.5 µs instead of 1.2 µs for `mv[::2].tobytes()`), and take that over. Copying single-byte runs without a call is part of it, but D does that too and gains little.
-5. **Fix `MemoryView.Pin()`**, see the first bug below.
+1. **Let `NumBytes()` return `int` again, and call the `nint` version `NativeNumBytes()`.** They replace the pair in the prototype, `nint NumBytes()` and `int NumBytesAsInt32()`, so the number of methods stays the same.
+   - The names then follow the same rule as `AsSpan()` and `AsNativeSpan()`: the short name is limited to 2 GB and throws `OverflowException` above that, and `Native` stands for any size.
+   - Existing code keeps its meaning. With `NumBytes()` returning `nint`, two calls in `_codecs.cs` still compiled but would have passed `System.IntPtr` to Python. A, B and F all ran into this.
+   - It removes most of the forced edits in consumers.
+2. **Keep `AsSpan()` and `AsReadOnlySpan()` as members of `IPythonBuffer`**, implemented by the base class. Together with the first change, simple consumers compiled against today's assemblies should keep working.
+3. **Rename `buffer.EnumerateChunks()` to `buffer.EnumerateData()`.** In the prototype, two methods have the same name:
+   - The one of the buffer returns its data in any layout. The one of `NativeSpan` returns all of the memory, because a span knows nothing about the layout. For a strided buffer, that includes the gaps.
+   - Mixing them up is harmless for consumers that do not request `BufferFlags.Strides`, since they never get a strided buffer. The others would silently process wrong data.
+   - Eight calls in the product code are affected, five of the buffer's method and three of the span's. The latter, in `hashlib`, `crc32` and `FileIO.write`, should use `EnumerateData()` too, so that the safe method is the usual one. It costs 2.4 ns more per buffer, regardless of the size.
+4. **Add `AsReadOnlySpan(nint start, int length)` and `AsSpan(nint start, int length)` as extension methods**, for consumers that need only one part.
+5. **Take the base class for unmanaged memory from B**, so that external exporters write no pointer arithmetic. Keep the general base class open to them.
+6. **Share one buffer among memoryviews, as in D.**
+7. **Find out why E copies strided data more than twice as fast** (0.5 µs instead of 1.2 µs for `mv[::2].tobytes()`), and take that over. Copying single-byte runs without a call is part of it, but D does that too and gains little.
+8. **Fix `MemoryView.Pin()`**, see the first bug below.
 
 ## Decisions for the maintainers
 
@@ -219,7 +262,8 @@ These exist in the code that all branches start from (ad6afc91) and were reprodu
 - The results of F beyond 2 GB were measured in a third run, together with A as a control, after F stopped using `GetSpan`. A was within 3% of its earlier results there. Buffers up to 2 GB do not use the changed code, so the results of F for them are from the earlier runs. Repeating some of them gave the same results on .NET 10, and up to 10% slower ones on .NET 11.
 - The benchmarks of 1–64 MB of data were not run on .NET 10. An earlier round there showed no differences between the designs.
 - `Tensor.Sum` and the other operations on tensors were compared with a separate small program.
-- **Not measured: Windows, x64, and .NET Framework.** Windows on x64 returns 16-byte structs such as `Span` and `NativeSpan` through memory instead of registers, which can cost A, C and D more than the other designs.
+- The numbers in the [comparison of A and B](#a-and-b-in-detail), and the cost of `EnumerateData()`, come from small separate programs on .NET 11, each run in three processes. Compatibility was tested by running a program compiled against today's assemblies with those of A and B.
+- **Not measured: Windows, x64, and .NET Framework.** Windows on x64 returns 16-byte structs through memory instead of registers. This applies to `NativeSpan` as well as to `Span`, so all designs are likely to be affected.
 
 ## Repeating the measurements on Windows
 
