@@ -6,7 +6,7 @@ This compares six working prototypes for [#2085](https://github.com/IronLanguage
 
 - **B is a close second.** It is the better choice if a new public span type is not wanted, and it needs less code for .NET Framework than the other designs with full support.
 - **Choose C if external exporters must keep working without a rebuild.** It is nearly as fast as A, but has two of everything.
-- **F works on .NET Framework after all**, with a small stand-in for `TensorSpan`. It still comes behind A and B: reading a value beyond 2 GB is 3 to 4 times slower, and its built-in support for tensors is slower than a small helper on top of A.
+- **F works on .NET Framework after all**, with a small stand-in for `TensorSpan`. It still comes behind A and B: reading a value beyond 2 GB takes about twice as long, and its built-in support for tensors is slower than a small helper on top of A.
 
 These results are from macOS on ARM64. They should be [repeated on Windows and x64](#repeating-the-measurements-on-windows) before the decision, mainly for A.
 
@@ -44,14 +44,14 @@ Times are for .NET 11.
 | Existing external exporters | need changes | need changes | work | need a rewrite | work | need changes |
 | Existing external consumers | rebuild, small edits | rebuild, small edits | work | rebuild, rename types | work | rebuild, small edits |
 | Consumer files here changed only because of the API | 7 | 6 | 0 | 15 | 0 | 5 |
-| Product code changed, lines | +820 −454 | +1186 −482 | +1061 −411 | +1610 −1275 | +872 −294 | +1045 −383 |
+| Product code changed, lines | +820 −454 | +1186 −482 | +1061 −411 | +1610 −1275 | +872 −294 | +1073 −383 |
 | ... plus the shared `NativeSpan.cs` | +644 | | +644 | +644 | | |
-| Code only for .NET Framework, lines | 50 | 33 | 51 | 73 | 0 | 86 |
+| Code only for .NET Framework, lines | 50 | 33 | 51 | 73 | 0 | 88 |
 | Sample exporter, lines (today 55, limited to 2 GB) | 38 | 29 | 44 | 25 | 48 | 36 |
 | Read 16-byte `bytes` as one span (today 5.2 ns) | 5.3 ns | 5.3 ns | 5.4 ns | **9.3 ns** | 5.2 ns | 5.2 ns |
 | Same, code that works for any size (today not possible) | 6.4 ns | 6.5 ns | 7.0 ns | **10.6 ns** | 8.3 ns | 7.5 ns |
 | Same, any size and layout, one byte at a time (today 56 ns) | 11.9 ns | 11.4 ns | 11.7 ns | **17.3 ns** | 12.0 ns | 12.0 ns |
-| Read 4 bytes beyond 2 GB | 5.4 ns | 6.4 ns | 5.7 ns | 10.8 ns | 6.6 ns | **21.9 ns** |
+| Read 4 bytes beyond 2 GB | 5.4 ns | 6.4 ns | 5.7 ns | **10.8 ns** | 6.6 ns | **10.9 ns** |
 | Wrap a 64×64 `memoryview` as a tensor (today 73 ns) | 66 ns | 78 ns | 75 ns | 37 ns | 73 ns | 99 ns |
 
 "Lines" for .NET Framework, exporters, and tensors do not include comments and blank lines.
@@ -65,7 +65,7 @@ Times are for .NET 11 unless noted. The [full tables](#all-results) are at the e
 - **Python code barely notices the protocol.** The largest slowdown in any benchmark is 3% in B and E, 5% in D and F, 6% in A, and 11% in C. `struct.unpack_from` on an `mmap` is as fast as today or slightly faster.
 - **C# consumers of tiny buffers pay 1–3 ns for supporting any size, except in D.** Getting a buffer from `bytes` and reading 16 bytes takes 5.2 ns today. Code that also works over 2 GB takes 1.2 ns more in A, 1.3 in B, 1.8 in C, 2.2 in F, and 3 in E. In D, getting any buffer from `bytes` or native memory takes 67–87% longer, and allocates 72 bytes instead of 32.
 - **Code that accepts any layout is almost 5 times faster than today** even for 16 contiguous bytes, and equally fast in all designs but D.
-- **Beyond 2 GB, F is the slow one.** Reading 4 bytes there takes 21.9 ns, compared to 5.4 ns in A and 6.4 ns in B. From Python, indexing a `memoryview` takes 52 ns instead of 36 ns, and `struct.unpack_from` on an `mmap` 82 ns instead of 66 ns.
+- **Beyond 2 GB, D and F are the slow ones.** Reading 4 bytes there takes 11 ns, compared to 5.4 ns in A and 6.4 ns in B. From Python, F is the slowest: indexing a `memoryview` takes 40 ns instead of 36 ns, and `struct.unpack_from` on an `mmap` 77 ns instead of 66 ns.
 - **.NET 10 gives the same ranking.** A and B are within 0.5 ns of the times above.
 - **Non-contiguous data is 6 to 25 times faster from Python, depending on the design.** `mv[::2].tobytes()` on 1 KB drops from 11.3 µs to 0.5–1.8 µs, and from 54 KB of garbage to about 0.6 KB. This comes from replacing the recursive `IEnumerable<int>`, which any design can use.
 - **Bulk throughput is the same** for hashing, comparing, copying, and reading 2.25 GB.
@@ -76,6 +76,7 @@ Times are for .NET 11 unless noted. The [full tables](#all-results) are at the e
 
 - A chunk enumerator is fast only if the JIT keeps it in registers. In F, two calls that received the address of the enumerator or of its field prevented that, and in B choosing between two spans with `?:` instead of `if`. This made reading 16 bytes 4–5 ns slower.
 - In `NativeSpan`, comparing memory inside of the loop over chunks made `memoryview == memoryview` up to 75% slower on .NET 11. Handling everything up to 2 GB before the loop solved it.
+- In F, `TensorSpan.GetSpan` took half of the time needed to read a value beyond 2 GB, because it supports tensors of any shape. Checking the range and adding the offset directly reduced that time from 22 to 11 ns.
 
 ## Using buffers as tensors
 
@@ -173,7 +174,7 @@ var item = span.AsReadOnlySpan(offset, size);                 Process(chunk);
 ### F: `TensorSpan<byte>`
 
 - A type from .NET instead of a new one, and tensors without a conversion.
-- `TensorSpan` is 120 bytes and expensive to create. The prototype therefore uses regular spans up to 2 GB, and pays the price only beyond that.
+- A `TensorSpan` is expensive to create, mainly because its shape, strides and flags have to be filled in every time. Its size of 120 bytes matters little by itself. The prototype therefore uses regular spans up to 2 GB, and pays the price only beyond that.
 - It rejects negative strides, so `memoryview` keeps its own layout.
 - It makes `System.Numerics.Tensors` a dependency of IronPython and a part of its public interface.
 - It needs the stand-in on .NET Framework. External exporters built for that framework have to implement both methods that return tensors.
@@ -215,6 +216,7 @@ These exist in the code that all branches start from (ad6afc91) and were reprodu
 - Apple M3 Max, macOS, .NET 11.0.1 and 10.0.7, BenchmarkDotNet 0.16 preview, three processes per benchmark (12 for creating and slicing a `memoryview`). The released version of BenchmarkDotNet cannot run on .NET 11.
 - One worktree at a time on an idle machine. Today's code ran first and last: on .NET 11 the two runs differ by 8% at most, and by over 2% in only three benchmarks. On .NET 10 only one differs by over 2%.
 - Benchmarks of large buffers, tensors, and `memoryview ==` were measured in a second run for all designs, after the comparison in `NativeSpan` and the benchmarks themselves were fixed.
+- The results of F beyond 2 GB were measured in a third run, together with A as a control, after F stopped using `GetSpan`. A was within 3% of its earlier results there. Buffers up to 2 GB do not use the changed code, so the results of F for them are from the earlier runs. Repeating some of them gave the same results on .NET 10, and up to 10% slower ones on .NET 11.
 - The benchmarks of 1–64 MB of data were not run on .NET 10. An earlier round there showed no differences between the designs.
 - `Tensor.Sum` and the other operations on tensors were compared with a separate small program.
 - **Not measured: Windows, x64, and .NET Framework.** Windows on x64 returns 16-byte structs such as `Span` and `NativeSpan` through memory instead of registers, which can cost A, C and D more than the other designs.
@@ -258,7 +260,7 @@ The column "Today" is absolute time per operation. The others are relative to th
 | Python: memoryview == 64M | 1.4 ms | 0.99 | 0.97 | 0.97 | 1.00 | 0.97 | 0.97 | 0.98 |
 | Python: memoryview get | 32.6 ns | 1.04 | 1.01 | 0.98 | 0.99 | 1.01 | 0.98 | 1.01 |
 | Python: memoryview get int | 34.0 ns | 1.00 | 1.00 | 1.00 | 0.98 | 0.98 | 1.00 | 1.02 |
-| Python: memoryview index beyond 2 GB | - | - | 36.1 ns | 36.2 ns | 36.1 ns | 34.2 ns | - | 51.6 ns |
+| Python: memoryview index beyond 2 GB | - | - | 36.1 ns | 36.2 ns | 36.1 ns | 34.2 ns | - | 40.0 ns |
 | Python: memoryview set | 36.9 ns | 1.00 | 1.00 | 1.03 | 1.03 | 1.00 | 1.02 | 1.05 |
 | Python: pack_into(memoryview) | 118.1 ns | 1.00 | 1.01 | 1.02 | 1.08 | 0.62 | 1.02 | 1.03 |
 | Python: tobytes 64M | 1.7 ms | 0.99 | 1.01 | 1.00 | 1.05 | 1.01 | 1.01 | 1.01 |
@@ -267,7 +269,7 @@ The column "Today" is absolute time per operation. The others are relative to th
 | Python: unpack_from(bytearray) | 69.9 ns | 1.00 | 0.99 | 1.00 | 1.03 | 0.99 | 0.99 | 0.99 |
 | Python: unpack_from(memoryview) | 99.5 ns | 0.99 | 1.04 | 1.02 | 1.08 | 0.63 | 1.03 | 1.05 |
 | Python: unpack_from(mmap) | 69.0 ns | 1.00 | 0.94 | 0.95 | 0.99 | 0.99 | 0.98 | 0.96 |
-| Python: unpack_from(mmap) beyond 2 GB | - | - | 66.0 ns | 66.4 ns | 68.5 ns | 70.6 ns | 69.1 ns | 82.2 ns |
+| Python: unpack_from(mmap) beyond 2 GB | - | - | 66.0 ns | 66.4 ns | 68.5 ns | 70.6 ns | 69.1 ns | 77.2 ns |
 | C#: AcquireRelease, bytearray16 | 16.2 ns | 1.00 | 0.98 | 0.99 | 1.03 | 1.20 | 1.09 | 1.00 |
 | C#: AcquireRelease, bytes16 | 4.8 ns | 1.00 | 0.98 | 1.00 | 1.14 | 1.67 | 1.57 | 0.99 |
 | C#: AcquireRelease, bytes1K | 4.8 ns | 1.00 | 0.99 | 1.01 | 1.11 | 1.71 | 1.57 | 0.99 |
@@ -280,13 +282,13 @@ The column "Today" is absolute time per operation. The others are relative to th
 | C#: ReadInt32, bytes1K | 4.8 ns | 1.00 | 1.01 | 1.03 | 1.14 | 1.83 | 1.23 | 1.06 |
 | C#: ReadInt32, memoryview16 | 48.0 ns | 1.00 | 1.05 | 1.00 | 1.06 | 0.18 | 1.01 | 1.07 |
 | C#: ReadInt32, native16 | 5.8 ns | 1.00 | 1.03 | 1.14 | 1.05 | 1.92 | 1.23 | 1.08 |
-| C#: ReadInt32, native2.25G | - | - | 5.4 ns | 6.4 ns | 5.7 ns | 10.8 ns | 6.6 ns | 21.9 ns |
+| C#: ReadInt32, native2.25G | - | - | 5.4 ns | 6.4 ns | 5.7 ns | 10.8 ns | 6.6 ns | 10.9 ns |
 | C#: Sum, bytearray16 | 16.5 ns | 1.00 | 1.09 | 1.06 | 1.11 | 1.32 | 1.15 | 1.12 |
 | C#: Sum, bytes16 | 5.2 ns | 1.00 | 1.22 | 1.25 | 1.34 | 2.02 | 1.58 | 1.43 |
 | C#: Sum, bytes1K | 44.0 ns | 1.00 | 1.03 | 1.03 | 1.04 | 1.13 | 1.08 | 1.05 |
 | C#: Sum, memoryview16 | 48.3 ns | 1.00 | 1.04 | 1.02 | 1.06 | 0.21 | 1.04 | 1.08 |
 | C#: Sum, native16 | 6.4 ns | 0.99 | 1.13 | 1.28 | 1.10 | 1.99 | 1.59 | 1.28 |
-| C#: Sum, native2.25G | - | - | 83.3 ms | 83.4 ms | 83.5 ms | 83.2 ms | 83.3 ms | 83.5 ms |
+| C#: Sum, native2.25G | - | - | 83.3 ms | 83.4 ms | 83.5 ms | 83.2 ms | 83.3 ms | 83.6 ms |
 | C#: SumAnyLayout, bytearray16 | 60.3 ns | 1.00 | 0.36 | 0.36 | 0.37 | 0.47 | 0.38 | 0.38 |
 | C#: SumAnyLayout, bytes16 | 55.9 ns | 0.99 | 0.21 | 0.21 | 0.21 | 0.31 | 0.22 | 0.22 |
 | C#: SumAnyLayout, bytes1K | 2.1 µs | 0.99 | 0.14 | 0.14 | 0.14 | 0.14 | 0.14 | 0.14 |
@@ -327,7 +329,7 @@ Creating and slicing a `memoryview`, 12 processes per benchmark, in ns. Three pr
 | Python: memoryview == 64M | 2.3 ms | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 | Python: memoryview get | 33.8 ns | 0.99 | 0.99 | 1.00 | 0.98 | 0.99 | 1.00 | 1.03 |
 | Python: memoryview get int | 33.0 ns | 1.00 | 1.08 | 1.01 | 0.99 | 1.02 | 1.00 | 1.04 |
-| Python: memoryview index beyond 2 GB | - | - | 35.0 ns | 34.2 ns | 35.3 ns | 34.2 ns | - | 50.4 ns |
+| Python: memoryview index beyond 2 GB | - | - | 35.0 ns | 34.2 ns | 35.3 ns | 34.2 ns | - | 38.4 ns |
 | Python: memoryview set | 34.8 ns | 1.00 | 1.01 | 1.04 | 1.00 | 1.02 | 1.00 | 1.01 |
 | Python: pack_into(memoryview) | 118.5 ns | 1.00 | 1.01 | 1.03 | 1.03 | 0.62 | 1.03 | 1.04 |
 | Python: tobytes [::-1] 1K | 23.7 µs | 1.01 | 0.10 | 0.12 | 0.16 | 0.09 | 0.04 | 0.15 |
@@ -335,17 +337,17 @@ Creating and slicing a `memoryview`, 12 processes per benchmark, in ns. Three pr
 | Python: unpack_from(bytearray) | 67.2 ns | 0.99 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 | Python: unpack_from(memoryview) | 100.3 ns | 0.99 | 1.01 | 1.03 | 1.07 | 0.62 | 1.00 | 1.06 |
 | Python: unpack_from(mmap) | 68.9 ns | 1.00 | 0.95 | 0.93 | 0.95 | 1.00 | 0.97 | 0.97 |
-| Python: unpack_from(mmap) beyond 2 GB | - | - | 66.9 ns | 64.9 ns | 67.0 ns | 69.9 ns | 67.2 ns | 83.2 ns |
+| Python: unpack_from(mmap) beyond 2 GB | - | - | 66.9 ns | 64.9 ns | 67.0 ns | 69.9 ns | 67.2 ns | 71.8 ns |
 | C#: AcquireRelease, bytes16 | 4.7 ns | 1.00 | 0.95 | 1.01 | 1.06 | 1.71 | 1.58 | 0.95 |
 | C#: AcquireRelease, native16 | 5.5 ns | 1.00 | 1.00 | 1.11 | 0.99 | 1.97 | 1.45 | 1.01 |
 | C#: Fill, bytearray16 | 16.6 ns | 1.00 | 0.99 | 1.05 | 1.06 | 1.34 | 1.14 | 1.06 |
 | C#: Fill, native16 | 5.6 ns | 1.00 | 1.05 | 1.24 | 1.09 | 2.35 | 1.65 | 1.25 |
 | C#: ReadInt32, bytes16 | 4.7 ns | 1.00 | 1.00 | 1.00 | 1.12 | 1.90 | 1.19 | 1.01 |
 | C#: ReadInt32, native16 | 5.5 ns | 1.00 | 1.00 | 1.12 | 1.04 | 2.01 | 1.22 | 1.06 |
-| C#: ReadInt32, native2.25G | - | - | 5.3 ns | 6.2 ns | 5.3 ns | 11.0 ns | 6.2 ns | 20.3 ns |
+| C#: ReadInt32, native2.25G | - | - | 5.3 ns | 6.2 ns | 5.3 ns | 11.0 ns | 6.2 ns | 10.8 ns |
 | C#: Sum, bytes16 | 5.0 ns | 1.00 | 1.26 | 1.37 | 1.31 | 2.02 | 1.75 | 1.45 |
 | C#: Sum, native16 | 5.9 ns | 1.00 | 1.18 | 1.35 | 1.21 | 2.14 | 1.73 | 1.32 |
-| C#: Sum, native2.25G | - | - | 83.2 ms | 83.2 ms | 83.4 ms | 83.3 ms | 83.2 ms | 83.6 ms |
+| C#: Sum, native2.25G | - | - | 83.2 ms | 83.2 ms | 83.4 ms | 83.3 ms | 83.2 ms | 83.0 ms |
 | C#: SumAnyLayout, bytes16 | 85.8 ns | 1.00 | 0.14 | 0.14 | 0.13 | 0.20 | 0.14 | 0.14 |
 | C#: SumAnyLayout, native16 | 51.6 ns | 1.00 | 0.23 | 0.24 | 0.23 | 0.38 | 0.25 | 0.24 |
 | C#: SumSmall, bytes16 | 5.0 ns | 1.00 | 1.00 | 1.00 | 1.00 | 1.85 | 1.00 | 1.00 |
