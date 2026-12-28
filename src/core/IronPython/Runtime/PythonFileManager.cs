@@ -145,7 +145,7 @@ namespace IronPython.Runtime {
         public long Write(IPythonBuffer buffer) {
             long count = buffer.NumBytes();
 #if NETCOREAPP
-            foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks()) {
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                 _writeStream.Write(chunk);
             }
 #else

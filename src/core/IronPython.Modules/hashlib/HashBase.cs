@@ -74,7 +74,7 @@ namespace IronPython.Modules {
         internal static void Update(IDigest digest, IBufferProtocol data) {
             using var buffer = data.GetBuffer();
 #if NET
-            foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks()) {
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                 digest.BlockUpdate(chunk);
             }
 #else

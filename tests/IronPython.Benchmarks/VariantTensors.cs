@@ -43,7 +43,7 @@ internal static class VariantTensors {
         TensorBridge.CheckItemType<T>(buffer.ItemSize, buffer.Format);
         T[] items = new T[buffer.ItemCount];
         Span<T> rest = items;
-        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
             ReadOnlySpan<T> part = MemoryMarshal.Cast<byte, T>(chunk);
             part.CopyTo(rest);
             rest = rest.Slice(part.Length);

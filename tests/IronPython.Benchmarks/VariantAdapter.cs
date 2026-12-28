@@ -78,7 +78,7 @@ internal static class VariantAdapter {
     public static ulong SumStrided(IBufferProtocol obj) {
         using IPythonBuffer buffer = obj.GetBuffer(BufferFlags.StridedRO);
         ulong sum = 0;
-        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+        foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
             sum += Kernels.SumBytes(chunk);
         }
         return sum;

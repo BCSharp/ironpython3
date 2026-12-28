@@ -464,14 +464,14 @@ namespace IronPython.Runtime {
         /// <remarks>
         /// The pieces come in the order of the C multi-dimensional array layout. Every piece consists of whole elements.
         /// </remarks>
-        public static BufferChunkEnumerator EnumerateChunks(this IPythonBuffer buffer)
+        public static BufferChunkEnumerator EnumerateData(this IPythonBuffer buffer)
             => new BufferChunkEnumerator(buffer);
 
         /// <summary>
         /// Enumerates the data of the buffer byte by byte.
         /// </summary>
         /// <remarks>
-        /// Processing the pieces provided by <see cref="EnumerateChunks"/> is more efficient.
+        /// Processing the pieces provided by <see cref="EnumerateData"/> is more efficient.
         /// </remarks>
         public static BufferBytesEnumerator EnumerateBytes(this IPythonBuffer buffer)
             => new BufferBytesEnumerator(buffer);
@@ -525,7 +525,7 @@ namespace IronPython.Runtime {
                 if (buffer.NumBytes() > dest.Length) throw new ArgumentException("Destination is too short.", nameof(dest));
 
                 nint pos = 0;
-                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                     chunk.CopyTo(dest.AsSpan(pos, chunk.Length));
                     pos += chunk.Length;
                 }
@@ -617,7 +617,7 @@ namespace IronPython.Runtime {
     /// <summary>
     /// Enumerates the data of a buffer as contiguous pieces.
     /// </summary>
-    /// <seealso cref="PythonBufferExtensions.EnumerateChunks"/>
+    /// <seealso cref="PythonBufferExtensions.EnumerateData"/>
     public ref struct BufferChunkEnumerator {
         // A run is a contiguous piece of data. All runs have the same length, and usually fit in one chunk.
         private readonly ReadOnlyNativeSpan<byte> _data;
@@ -759,7 +759,7 @@ namespace IronPython.Runtime {
             Debug.Assert(buffer.ItemSize == 0 || buffer.ItemSize % chunkSize == 0);
 
             _chunksize = chunkSize;
-            _spans = buffer.EnumerateChunks();
+            _spans = buffer.EnumerateData();
         }
 
         public readonly ReadOnlySpan<byte> Current => _span.Slice(_position, _chunksize);

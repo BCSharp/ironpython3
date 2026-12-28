@@ -128,7 +128,7 @@ namespace IronPythonTest {
                 nint length = (nint)(5L * int.MaxValue / itemSize * itemSize);
                 var buffer = new LayoutBuffer((void*)0x1000, length, itemSize);
                 nint total = 0;
-                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+                foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                     Assert.That(chunk.Length, Is.GreaterThan(0));
                     Assert.That(chunk.Length % itemSize, Is.EqualTo(0));
                     fixed (byte* p = chunk) Assert.That((long)p, Is.EqualTo(0x1000 + (long)total));
@@ -147,7 +147,7 @@ namespace IronPythonTest {
             var buffer = new LayoutBuffer((void*)0x1000, 2 * stride, itemSize: 1, [2, width], [-stride, 1], offset: stride);
             var starts = new List<long>();
             nint total = 0;
-            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) {
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                 fixed (byte* p = chunk) starts.Add((long)p - 0x1000);
                 total += chunk.Length;
             }
@@ -209,7 +209,7 @@ namespace IronPythonTest {
                 Assert.That(bytes, Is.EqualTo(expectedBytes));
 
                 // stays at the end
-                BufferChunkEnumerator chunkEnumerator = buffer.EnumerateChunks();
+                BufferChunkEnumerator chunkEnumerator = buffer.EnumerateData();
                 while (chunkEnumerator.MoveNext()) { }
                 Assert.That(chunkEnumerator.MoveNext(), Is.False);
             }
@@ -217,7 +217,7 @@ namespace IronPythonTest {
 
         private static List<byte[]> GetChunks(IPythonBuffer buffer) {
             var chunks = new List<byte[]>();
-            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateChunks()) chunks.Add(chunk.ToArray());
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) chunks.Add(chunk.ToArray());
             return chunks;
         }
 

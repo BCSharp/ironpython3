@@ -422,7 +422,7 @@ namespace IronPython.Runtime {
             }
             else {
                 var builder = new System.Text.StringBuilder(checked(this.NumBytesAsInt32() * 2));
-                foreach (ReadOnlySpan<byte> chunk in this.EnumerateChunks()) {
+                foreach (ReadOnlySpan<byte> chunk in this.EnumerateData()) {
                     foreach (byte b in chunk) {
                         builder.Append(ToAscii(b >> 4));
                         builder.Append(ToAscii(b & 0xf));
@@ -939,8 +939,8 @@ namespace IronPython.Runtime {
                 }
 
                 // compare piece by piece; the total length is the same, but the pieces can be of different lengths
-                BufferChunkEnumerator ourChunks = this.EnumerateChunks();
-                BufferChunkEnumerator theirChunks = value.EnumerateChunks();
+                BufferChunkEnumerator ourChunks = this.EnumerateData();
+                BufferChunkEnumerator theirChunks = value.EnumerateData();
                 ReadOnlySpan<byte> ours = default, theirs = default;
                 while (true) {
                     if (ours.IsEmpty) {

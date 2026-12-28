@@ -394,7 +394,7 @@ both encoded.  When quotetabs is set, space and tabs are encoded.")]
             // TODO: [PythonIndex(overflow=mask)] uint crc = 0
             using var buffer = data.GetBuffer();
             uint res = crc;
-            foreach (ReadOnlySpan<byte> chunk in buffer.AsReadOnlyNativeSpan().EnumerateChunks()) {
+            foreach (ReadOnlySpan<byte> chunk in buffer.EnumerateData()) {
                 res = crc32(chunk, res);
             }
             if (res <= int.MaxValue) return (int)res;
