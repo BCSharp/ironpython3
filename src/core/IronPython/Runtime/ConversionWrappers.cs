@@ -380,18 +380,17 @@ namespace IronPython.Runtime {
     public sealed class MemoryBufferProtocolWrapper<T> : IBufferProtocol where T : unmanaged {
         private readonly ReadOnlyMemory<T> _rom;
         private readonly Memory<T>? _memory;
-        private readonly string _format;
 
         public MemoryBufferProtocolWrapper(ReadOnlyMemory<T> memory) {
             _rom = memory;
             _memory = null;
-            _format = GetFormatChar().ToString();
+            if (_format is null) throw new ArgumentException("Unsupported type");
         }
 
         public MemoryBufferProtocolWrapper(Memory<T> memory) {
             _rom = memory;
             _memory = memory;
-            _format = GetFormatChar().ToString();
+            if (_format is null) throw new ArgumentException("Unsupported type");
         }
 
         public IPythonBuffer? GetBuffer(BufferFlags flags, bool throwOnError) {
@@ -405,33 +404,32 @@ namespace IronPython.Runtime {
             return new MemoryBufferWrapper(this, flags);
         }
 
-        private static char GetFormatChar() {
-            Type type_T = typeof(T);
-            return Type.GetTypeCode(type_T) switch {
-                TypeCode.Boolean => '?',
-                TypeCode.SByte   => 'b',
-                TypeCode.Byte    => 'B',
-                TypeCode.Char    => 'u',
-                TypeCode.Int16   => 'h',
-                TypeCode.UInt16  => 'H',
-                TypeCode.Int32   => 'i',
-                TypeCode.UInt32  => 'I',
-                TypeCode.Int64   => 'q',
-                TypeCode.UInt64  => 'Q',
-                TypeCode.Single  => 'f',
-                TypeCode.Double  => 'd',
-                _ =>
+        // Null if the type is not supported. An exception thrown here would be wrapped in TypeInitializationException.
+        private static readonly string? _format = Type.GetTypeCode(typeof(T)) switch {
+            TypeCode.Boolean => "?",
+            TypeCode.SByte   => "b",
+            TypeCode.Byte    => "B",
+            TypeCode.Char    => "u",
+            TypeCode.Int16   => "h",
+            TypeCode.UInt16  => "H",
+            TypeCode.Int32   => "i",
+            TypeCode.UInt32  => "I",
+            TypeCode.Int64   => "q",
+            TypeCode.UInt64  => "Q",
+            TypeCode.Single  => "f",
+            TypeCode.Double  => "d",
 #if NET6_0_OR_GREATER
-                    type_T == typeof(Half) ? 'e' :
+            _ => typeof(T) == typeof(Half) ? "e" : null,
+#else
+            _ => null,
 #endif
-                    throw new ArgumentException("Unsupported type"),
-            };
-        }
+        };
 
         private sealed unsafe class MemoryBufferWrapper : PythonBuffer {
             private readonly MemoryBufferProtocolWrapper<T> _wrapper;
 
-            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, BufferFlags flags) : base(flags, wrapper._format) {
+            // The constructors of the wrapper check that _format is not null.
+            public MemoryBufferWrapper(MemoryBufferProtocolWrapper<T> wrapper, BufferFlags flags) : base(flags, _format!) {
                 _wrapper = wrapper;
             }
 
